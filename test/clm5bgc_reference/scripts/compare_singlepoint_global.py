@@ -55,27 +55,50 @@ def read(files, var):
     return np.concatenate(parts, axis=0), dims
 
 
-def gridcell_index(files, j, i):
-    """Position of the (j, i) cell in a tape written on the gridcell dimension."""
+def site_indices(files, j, i, single_point=False):
+    """
+    Index of the site on each subgrid axis the tape uses.
+
+    CLM echoes the atmospheric forcing at COLUMN level, not gridcell level, and
+    downscales it per column, so a gridcell index applied to a column axis
+    silently compares two unrelated columns. The natural-vegetation soil column
+    (landunit type 1) is the one both configurations have and the one the
+    reference is about.
+
+    A PTS_MODE tape carries its own 1x1 grid, so its `*1d_ixy/jxy` are 1, not the
+    global indices; there the site is simply the only gridcell.
+    """
+    idx = {}
     with nc.Dataset(files[0]) as ds:
-        ixy = np.asarray(ds.variables["grid1d_ixy"][:], dtype=int)
-        jxy = np.asarray(ds.variables["grid1d_jxy"][:], dtype=int)
-    hits = np.where((ixy == i + 1) & (jxy == j + 1))[0]
-    if len(hits) != 1:
-        raise ValueError(f"expected one gridcell at (j={j}, i={i}), found {len(hits)}")
-    return int(hits[0])
+        for dim, prefix in (("gridcell", "grid1d_"), ("column", "cols1d_"),
+                            ("pft", "pfts1d_")):
+            ix, jy = prefix + "ixy", prefix + "jxy"
+            if ix not in ds.variables:
+                continue
+            n = len(ds.dimensions[dim])
+            if single_point:
+                hits = np.arange(n)
+            else:
+                a = np.asarray(ds.variables[ix][:], dtype=int)
+                b = np.asarray(ds.variables[jy][:], dtype=int)
+                hits = np.where((a == i + 1) & (b == j + 1))[0]
+            lun = prefix + "ityplun"
+            if dim != "gridcell" and lun in ds.variables:
+                types = np.asarray(ds.variables[lun][:], dtype=int)
+                natveg = hits[types[hits] == 1]
+                hits = natveg if len(natveg) else hits
+            if len(hits) == 0:
+                raise ValueError(f"no {dim} at (j={j}, i={i})")
+            idx[dim] = int(hits[0])
+    return idx
 
 
-def select_cell(data, dims, index):
-    """Reduce a tape variable to (time,) or (time, lev) at one gridcell/column."""
-    axis = None
-    for name in ("gridcell", "column"):
+def select_cell(data, dims, idx):
+    """Reduce a tape variable to (time,) or (time, lev) at the site."""
+    for name, index in idx.items():
         if name in dims:
-            axis = dims.index(name)
-            break
-    if axis is None:
-        return None
-    return np.take(data, index, axis=axis)
+            return np.take(data, index, axis=dims.index(name))
+    return None
 
 
 def compare(a, b):
@@ -116,7 +139,8 @@ def main():
             any_missing = True
             continue
 
-        gidx = gridcell_index(gfiles, meta["j"], meta["i"])
+        gidx = site_indices(gfiles, meta["j"], meta["i"])
+        pidx = site_indices(pfiles, meta["j"], meta["i"], single_point=True)
         fields = FORCING + (LAND if args.land else [])
         for var in fields:
             gdata, gdims = read(gfiles, var)
@@ -125,8 +149,7 @@ def main():
                 print(f"    {var:12s} not on both tapes")
                 continue
             g = select_cell(gdata, gdims, gidx)
-            # the single-point tape has exactly one gridcell and one soil column
-            q = select_cell(pdata, pdims, 0)
+            q = select_cell(pdata, pdims, pidx)
             if g is None or q is None:
                 print(f"    {var:12s} no subgrid dimension to select")
                 continue
