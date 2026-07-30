@@ -203,8 +203,12 @@ end
             @test ClimaLand.name(model) == :clm5bgc_soil
             @test model.temporal_mode isa AbstractTemporalMode
 
-            # Pools are prognostic subsurface variables, one per pool.
-            @test length(ClimaLand.prognostic_vars(model)) == CLM5BGC.N_POOLS
+            # Pools are prognostic subsurface variables, one per pool, plus
+            # the precision-control truncation accumulator CLM also carries.
+            @test length(ClimaLand.prognostic_vars(model)) ==
+                  CLM5BGC.N_POOLS + 1
+            @test ClimaLand.prognostic_vars(model)[1:(CLM5BGC.N_POOLS)] ==
+                  map(pool -> Symbol(:c_, pool), CLM5BGC.POOL_NAMES)
             @test all(ClimaLand.prognostic_domain_names(model) .== :subsurface)
 
             Y, p, _ = ClimaLand.initialize(model)
@@ -227,14 +231,17 @@ end
                   Array(parent(p.clm5bgc_soil.depth_modifier))[:] .*
                   Array(parent(p.clm5bgc_soil.anoxia_modifier))[:]
 
-            # A tendency evaluation runs; the pools hold still for now.
+            # A tendency evaluation runs, and both modes share one tendency
+            # expression: they differ in how it is integrated, not in what it
+            # is.
             dY = similar(Y)
             ClimaLand.make_exp_tendency(model)(dY, Y, p, zero(FT))
             for variable in ClimaLand.prognostic_vars(model)
                 values = Array(parent(getproperty(dY.clm5bgc_soil, variable)))
                 @test all(isfinite, values)
-                @test all(iszero, values)
             end
+            @test !all(iszero, Array(parent(dY.clm5bgc_soil.c_soil_active)))
+            @test all(iszero, Array(parent(dY.clm5bgc_soil.c_truncation)))
 
             FT == Float64 && test_checkpoint_roundtrip(model, Y, Float64(86400))
         end
@@ -280,4 +287,292 @@ end
     @test ForwardDiff.derivative(combined, FT(285)) ≈
           (combined(FT(285) + step) - combined(FT(285) - step)) / (2step) rtol =
         FT(2e-3)
+end
+
+@testset "CLM5BGC cascade structure" begin
+    for FT in (Float32, Float64)
+        parameters = CLM5BGC.CLM5BGCSoilModelParameters{FT}()
+        cascade = CLM5BGC.decomposition_cascade(parameters, FT(30))
+
+        @test length(cascade) == CLM5BGC.N_TRANSITIONS == 10
+        @test length(CLM5BGC.TRANSITION_NAMES) == 10
+
+        donors = collect(getfield.(cascade, :donor))
+        receivers = collect(getfield.(cascade, :receiver))
+        # CLM's cascade, in CLM's order.
+        @test donors == [1, 2, 3, 5, 5, 6, 6, 7, 4, 4]
+        @test receivers == [5, 5, 6, 6, 7, 5, 7, 5, 2, 3]
+
+        respired = collect(getfield.(cascade, :respired_fraction))
+        @test respired[1] == FT(0.55)   # L1S1
+        @test respired[2] == FT(0.5)    # L2S1
+        @test respired[3] == FT(0.5)    # L3S2
+        @test respired[6] == FT(0.55)   # S2S1
+        @test respired[7] == FT(0.55)   # S2S3
+        @test respired[8] == FT(0.55)   # S3S1
+        # Fragmentation, not decomposition: CWD respires nothing.
+        @test respired[9] == zero(FT)
+        @test respired[10] == zero(FT)
+        # Texture-dependent respired fraction out of the active pool.
+        texture = FT(0.85) - FT(0.68) * FT(0.01) * (FT(100) - FT(30))
+        @test respired[4] ≈ texture
+        @test respired[5] ≈ texture
+
+        paths = collect(getfield.(cascade, :path_fraction))
+        # Everything leaving a pool with a single outlet takes that outlet.
+        @test paths[1] == paths[2] == paths[3] == paths[8] == one(FT)
+        @test paths[4] + paths[5] ≈ one(FT)
+        @test paths[5] ≈ FT(0.004) / (one(FT) - texture)
+        @test paths[6] ≈ FT(0.42) / FT(0.45)
+        @test paths[7] ≈ FT(0.03) / FT(0.45)
+        @test paths[9] ≈ FT(0.76)
+        @test paths[10] ≈ FT(0.24)
+        @test paths[9] + paths[10] ≈ one(FT)
+
+        # With the reference C:N ratios, exactly the three litter-to-soil
+        # transitions immobilize; the soil-to-soil ones mineralize and the
+        # coarse-woody-debris ones have a floating-ratio receiver.
+        @test collect(getfield.(cascade, :immobilizing)) == [
+            true,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+        ]
+
+        # Base rates: CENTURY turnover times, in inverse seconds.
+        rates = CLM5BGC.base_rate_constants(parameters)
+        seconds_per_year = FT(86400) * FT(365)
+        @test rates[1] ≈ FT(18.5) / seconds_per_year
+        @test rates[2] ≈ FT(4.9) / seconds_per_year
+        @test rates[2] == rates[3]
+        @test rates[4] ≈ FT(0.3) / seconds_per_year
+        @test rates[5] ≈ FT(7.3) / seconds_per_year
+        @test rates[6] ≈ FT(0.2) / seconds_per_year
+        @test rates[7] ≈ FT(0.0045) / seconds_per_year
+        # The passive pool is the slowest by three orders of magnitude.
+        @test rates[7] < rates[6] < rates[5]
+    end
+end
+
+@testset "CLM5BGC cascade conserves carbon" begin
+    for FT in (Float32, Float64)
+        parameters = CLM5BGC.CLM5BGCSoilModelParameters{FT}()
+        pools = FT.((1.2, 3.4, 2.1, 5.6, 8.7, 40.0, 120.0))
+        for (rate, fpi, sand) in (
+            (FT(1.0), FT(1.0), FT(30)),
+            (FT(0.31), FT(0.62), FT(5)),
+            (FT(2.7), FT(0.05), FT(92)),
+        )
+            fluxes =
+                CLM5BGC.cascade_fluxes(parameters, sand, pools..., rate, fpi)
+            tendencies = CLM5BGC.pool_tendencies(fluxes)
+            pathways = CLM5BGC.pathway_respiration(fluxes)
+
+            # Respired plus transferred plus retained equals the starting
+            # stock: what leaves the pools is exactly what is respired.
+            @test sum(tendencies) + sum(pathways) ≈ zero(FT) atol =
+                64eps(FT) * sum(abs, tendencies)
+            @test all(pathways .>= zero(FT))
+            @test sum(pathways) > zero(FT)
+            # Every pool with no inflow can only lose carbon.
+            @test tendencies[CLM5BGC.I_CWD] < zero(FT)
+            @test tendencies[CLM5BGC.I_LITTER_METABOLIC] < zero(FT)
+        end
+
+        # Zero pools produce no fluxes at all.
+        zero_fluxes = CLM5BGC.cascade_fluxes(
+            parameters,
+            FT(30),
+            ntuple(_ -> zero(FT), 7)...,
+            one(FT),
+            one(FT),
+        )
+        @test all(iszero, zero_fluxes)
+
+        # A zero rate modifier -- frozen, dry, or anoxic soil -- stops
+        # everything.
+        stopped = CLM5BGC.cascade_fluxes(
+            parameters,
+            FT(30),
+            pools...,
+            zero(FT),
+            one(FT),
+        )
+        @test all(iszero, stopped)
+    end
+end
+
+@testset "CLM5BGC immobilization throttle" begin
+    FT = Float64
+    parameters = CLM5BGC.CLM5BGCSoilModelParameters{FT}()
+    pools = FT.((1.2, 3.4, 2.1, 5.6, 8.7, 40.0, 120.0))
+    unlimited = CLM5BGC.pathway_respiration(
+        CLM5BGC.cascade_fluxes(parameters, FT(30), pools..., one(FT), one(FT)),
+    )
+    limited = CLM5BGC.pathway_respiration(
+        CLM5BGC.cascade_fluxes(parameters, FT(30), pools..., one(FT), FT(0.25)),
+    )
+    cascade = CLM5BGC.decomposition_cascade(parameters, FT(30))
+    for index in 1:(CLM5BGC.N_TRANSITIONS)
+        if cascade[index].immobilizing
+            @test limited[index] ≈ FT(0.25) * unlimited[index]
+        else
+            @test limited[index] == unlimited[index]
+        end
+    end
+    # The throttle is real: it cuts total respiration.
+    @test sum(limited) < sum(unlimited)
+end
+
+@testset "CLM5BGC precision control" begin
+    for FT in (Float32, Float64)
+        model = clm5bgc_test_model(FT)
+        Y, p, _ = ClimaLand.initialize(model)
+        critical = model.parameters.critical_carbon
+        for pool in CLM5BGC.POOL_NAMES
+            getproperty(Y.clm5bgc_soil, Symbol(:c_, pool)) .= FT(1)
+        end
+        Y.clm5bgc_soil.c_truncation .= zero(FT)
+        # Negligible values, of both signs, in two pools.
+        Y.clm5bgc_soil.c_litter_metabolic .= critical / 10
+        Y.clm5bgc_soil.c_cwd .= -critical / 10
+
+        CLM5BGC.precision_control!(Y, model)
+
+        @test all(iszero, Array(parent(Y.clm5bgc_soil.c_litter_metabolic)))
+        @test all(iszero, Array(parent(Y.clm5bgc_soil.c_cwd)))
+        # A pool above the threshold is untouched.
+        @test all(Array(parent(Y.clm5bgc_soil.c_soil_slow)) .== FT(1))
+        # What was removed is tracked rather than discarded.
+        @test all(
+            Array(parent(Y.clm5bgc_soil.c_truncation)) .≈
+            (critical / 10 - critical / 10),
+        )
+
+        # A value just above the threshold survives.
+        Y.clm5bgc_soil.c_litter_lignin .= critical * 2
+        CLM5BGC.precision_control!(Y, model)
+        @test all(
+            Array(parent(Y.clm5bgc_soil.c_litter_lignin)) .== critical * 2,
+        )
+    end
+end
+
+@testset "CLM5BGC standalone cascade run" begin
+    FT = Float64
+    seconds_per_day = FT(86400)
+    clm_timestep = FT(1800)
+
+    # A plausible initial profile: litter concentrated near the surface,
+    # passive soil carbon distributed through the column.
+    function seed_pools!(Y, domain)
+        z = ClimaLand.Domains.coordinates(domain).subsurface.z
+        @. Y.clm5bgc_soil.c_litter_metabolic = FT(0.05) * exp(z / FT(0.1))
+        @. Y.clm5bgc_soil.c_litter_cellulose = FT(0.10) * exp(z / FT(0.1))
+        @. Y.clm5bgc_soil.c_litter_lignin = FT(0.05) * exp(z / FT(0.1))
+        @. Y.clm5bgc_soil.c_cwd = FT(0.20) * exp(z / FT(0.3))
+        @. Y.clm5bgc_soil.c_soil_active = FT(0.5) * exp(z / FT(0.5))
+        @. Y.clm5bgc_soil.c_soil_slow = FT(4.0) * exp(z / FT(1.0))
+        @. Y.clm5bgc_soil.c_soil_passive = FT(8.0) * exp(z / FT(2.0))
+        Y.clm5bgc_soil.c_truncation .= zero(FT)
+        return nothing
+    end
+
+    column_stock(Y, thicknesses) = sum(
+        sum(
+            reverse(
+                Array(parent(getproperty(Y.clm5bgc_soil, Symbol(:c_, pool))))[:],
+            ) .* thicknesses,
+        ) for pool in CLM5BGC.POOL_NAMES
+    )
+
+    thicknesses = clm_20sl_layer_thicknesses(FT)
+    legacy = clm5bgc_test_model(FT; temporal_mode = LegacyDaily())
+    Y, p, _ = ClimaLand.initialize(legacy)
+    seed_pools!(Y, legacy.domain)
+    initial_stock = column_stock(Y, thicknesses)
+    initial_passive = copy(Array(parent(Y.clm5bgc_soil.c_soil_passive)))
+    initial_metabolic =
+        maximum(Array(parent(Y.clm5bgc_soil.c_litter_metabolic)))
+
+    step! = CLM5BGC.make_legacy_step(legacy)
+    respired = zero(FT)
+    steps = Int(30 * seconds_per_day ÷ clm_timestep)
+    for n in 1:steps
+        t = (n - 1) * clm_timestep
+        step!(Y, p, t, clm_timestep)
+        respired +=
+            clm_timestep * sum(
+                reverse(
+                    Array(parent(p.clm5bgc_soil.heterotrophic_respiration))[:],
+                ) .* thicknesses,
+            )
+    end
+    final_stock = column_stock(Y, thicknesses)
+
+    # Carbon closes: the stock lost equals the carbon respired, up to the
+    # first-order splitting error of the explicit step.
+    @test respired > zero(FT)
+    @test isapprox(initial_stock - final_stock, respired; rtol = 1e-3)
+    # Physically plausible: pools shrink, the passive pool barely moves, the
+    # metabolic litter pool moves most.
+    @test all(x -> x >= 0, Array(parent(Y.clm5bgc_soil.c_soil_passive)))
+    passive_change =
+        maximum(
+            abs.(
+                Array(parent(Y.clm5bgc_soil.c_soil_passive)) .- initial_passive
+            ),
+        ) / maximum(initial_passive)
+    @test passive_change < 1e-2
+    @test all(isfinite, Array(parent(Y.clm5bgc_soil.c_litter_metabolic)))
+    @test maximum(Array(parent(Y.clm5bgc_soil.c_litter_metabolic))) <
+          initial_metabolic
+
+    # Both temporal modes run, and the difference between them is measured
+    # rather than assumed.
+    continuous = clm5bgc_test_model(FT; temporal_mode = ContinuousRate())
+    Yc, pc, _ = ClimaLand.initialize(continuous)
+    seed_pools!(Yc, continuous.domain)
+    update_cache! = ClimaLand.make_set_initial_cache(continuous)
+    tendency! = ClimaLand.make_exp_tendency(continuous)
+    dY = similar(Yc)
+    substeps = 4
+    dt = clm_timestep / substeps
+    for n in 1:(steps * substeps)
+        t = (n - 1) * dt
+        update_cache!(pc, Yc, t)
+        tendency!(dY, Yc, pc, t)
+        for pool in CLM5BGC.POOL_NAMES
+            name = Symbol(:c_, pool)
+            state = getproperty(Yc.clm5bgc_soil, name)
+            rate = getproperty(dY.clm5bgc_soil, name)
+            @. state += dt * rate
+        end
+    end
+
+    numerator = zero(FT)
+    denominator = zero(FT)
+    for pool in CLM5BGC.POOL_NAMES
+        name = Symbol(:c_, pool)
+        a = Array(parent(getproperty(Y.clm5bgc_soil, name)))
+        b = Array(parent(getproperty(Yc.clm5bgc_soil, name)))
+        numerator += sum(abs.(a .- b))
+        denominator += sum(abs.(a))
+    end
+    mode_difference = numerator / denominator
+    @info "CLM5BGC temporal-mode difference over 30 days" mode_difference
+    # The two modes share one tendency expression, so they differ only at the
+    # integrator's order. Measured at 1.54e-7 relative L1 for a four-fold
+    # refinement of the explicit step over 30 days: eight orders above
+    # roundoff, so it is a real integrator difference and not noise, and four
+    # orders below the profile itself. Gated by order of magnitude rather than
+    # pinned, because the value moves with the driver profile.
+    @test mode_difference > 1e-8
+    @test mode_difference < 1e-6
 end

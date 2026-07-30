@@ -110,6 +110,61 @@ CLM's own `use_lch4 = .false.` branch, which sets `o_scalar` to unity
 identically, so the coupled configuration remains a faithful CLM
 configuration.
 
+## The decomposition cascade
+
+Seven pools and ten transitions. CLM builds both at initialization rather than
+carrying them as literals, so [`decomposition_cascade`](@ref
+ClimaLand.Soil.Biogeochemistry.CLM5BGC.decomposition_cascade) assembles them
+from named quantities too.
+
+| # | Step | Donor | Receiver | Respired fraction | Path fraction |
+|---|------|-------|----------|-------------------|---------------|
+| 1 | L1S1 | metabolic litter | active soil | 0.55 | 1 |
+| 2 | L2S1 | cellulose litter | active soil | 0.5 | 1 |
+| 3 | L3S2 | lignin litter | slow soil | 0.5 | 1 |
+| 4 | S1S2 | active soil | slow soil | texture | 1 − f |
+| 5 | S1S3 | active soil | passive soil | texture | f |
+| 6 | S2S1 | slow soil | active soil | 0.55 | 0.42/0.45 |
+| 7 | S2S3 | slow soil | passive soil | 0.55 | 0.03/0.45 |
+| 8 | S3S1 | passive soil | active soil | 0.55 | 1 |
+| 9 | CWDL2 | coarse woody debris | cellulose litter | 0 | 0.76 |
+| 10 | CWDL3 | coarse woody debris | lignin litter | 0 | 0.24 |
+
+Here `texture = 0.85 − 0.0068 (100 − cellsand)` and `f = 0.004/(1 − texture)`.
+Coarse woody debris respires nothing, because that step is fragmentation
+rather than decomposition.
+
+Each transition moves `C_donor · k_donor · pathfrac` out of its donor pool,
+respires `rf` of it and transfers the remainder. Carbon is therefore conserved
+by construction: the pool tendencies sum to minus the total heterotrophic
+respiration. Base rate constants come from the CENTURY turnover times
+(18.5, 4.9, 4.9, 0.3, 7.3, 0.2, 0.0045 yr⁻¹, with the cellulose and lignin
+litter pools sharing one), and every one of them is multiplied by the product
+of the four rate modifiers.
+
+### Nitrogen limitation
+
+The fraction of potential immobilization (FPI) throttles only the transitions
+that consume mineral nitrogen — those with a positive potential mineral N flux,
+`1 − rf − C:N_receiver/C:N_donor > 0`. With the reference C:N ratios (8, 11, 11
+for the soil pools; 90 for the floating-ratio litter and CWD pools) that is
+exactly the three litter-to-soil transitions. The soil-to-soil transitions
+mineralize, and the two coarse-woody-debris transitions have a floating-ratio
+receiver, so CLM gives them no mineral N flux at all.
+
+FPI is a **prescribed driver** here. Keeping it prescribed is what lets a
+carbon-only comparison isolate the cascade from the nitrogen solve; making it
+emergent is a later ticket.
+
+### Precision control
+
+CLM zeroes any pool value whose magnitude is below `ccrit` (1e-8 gC m⁻³, i.e.
+1e-11 kg C m⁻³) and accumulates what it removed in `ctrunc_vr`. This is a
+*state modification*, not a rate: omitting it lets trajectories drift apart at
+the small end for reasons that have nothing to do with the cascade. The
+truncated carbon is tracked in the prognostic variable `c_truncation` so that
+mass can still be closed.
+
 ## Prescribed drivers
 
 The set of prescribed drivers defines where the translation's boundary sits, so
@@ -150,6 +205,22 @@ Both modes share one spatial discretization, which is the point of the design.
 
 Both use the shared [`AbstractTemporalMode`](@ref
 ClimaLand.AbstractTemporalMode) types from shared utilities.
+
+The two modes share **one tendency expression**. CLM computes every potential
+decomposition loss from the pool values at the start of its step, so the
+replicating mode's ordered map and the continuous mode's rate are the same
+function of state; the modes differ in how that rate is integrated, and in
+that only the replicating mode applies precision control.
+`make_legacy_step(model)` makes the replicating mode's operator ordering
+explicit, and is the seam that vertical transport and the two external-input
+paths extend.
+
+That difference is measured, not assumed small. Over a 30-day undriven
+decomposition run on the reference geometry, the replicating mode at
+`dt = 1800` and the continuous mode at `dt = 450` differ by **1.5e-7 relative
+L1** across the pool profile — eight orders above roundoff, so it is a genuine
+integrator difference rather than noise, and four orders below the profile
+itself.
 
 ## Units
 
