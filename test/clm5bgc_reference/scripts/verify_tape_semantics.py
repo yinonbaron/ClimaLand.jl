@@ -104,8 +104,10 @@ def main():
     p.add_argument("--case", required=True)
     p.add_argument("--days", type=int, default=2)
     p.add_argument("--dtime", type=float, default=1800.0)
-    p.add_argument("--start-date", default="0021-01-01")
     p.add_argument("--end-of-day1-date", default="0021-01-02")
+    # On a branch run the initial restart still carries the parent case's name.
+    p.add_argument("--initial-restart", required=True,
+                   help="restart file the branch started from")
     args = p.parse_args()
 
     rep = Report()
@@ -208,7 +210,7 @@ def main():
         rep.check(f"restart at {args.end_of_day1_date} present", False, rst)
 
     print("6. state fields are not beginning-of-timestep samples")
-    rst0 = restart_at(args.rundir, args.case, args.start_date)
+    rst0 = args.initial_restart
     if os.path.exists(rst0):
         with nc.Dataset(rst0) as rds:
             ref = np.asarray(rds.variables["litr1c_vr"][:], dtype=np.float64)
@@ -223,7 +225,7 @@ def main():
             rep.check("first h1 record differs from the initial restart", differ > 0.0,
                       f"max |tape - initial restart| = {differ:.6e}")
     else:
-        rep.check(f"restart at {args.start_date} present", False, rst0)
+        rep.check("initial restart present", False, rst0)
 
     print("7. flux fields are per-step, not a running accumulation")
     hr = concat(h1, "HR_vr")
