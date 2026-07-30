@@ -37,7 +37,11 @@ FIELDS_HR="'HR_vr', 'HR', 'SOILC_vr', 'SOILN_vr'"
 FIELDS_NFLUX="'POTENTIAL_IMMOB', 'ACTUAL_IMMOB', 'GROSS_NMIN', 'NET_NMIN',
               'F_NIT', 'F_DENIT', 'PLANT_NDEMAND', 'SMINN_TO_PLANT',
               'SUPPLEMENT_TO_SMINN', 'NDEP_TO_SMINN', 'FFIX_TO_SMINN',
-              'FERT_TO_SMINN', 'SOYFIXN_TO_SMINN'"
+              'FERT_TO_SMINN'"
+# SOYFIXN_TO_SMINN is registered only when use_crop .and. .not. use_fun. This
+# configuration has use_fun = .true., under which soybean fixation goes to the
+# plant rather than to the mineral N pool, so the flux is identically zero and
+# the field does not exist. Requesting it aborts the run in htapes_fieldlist.
 
 # --- Column totals, for closing the aggregates against published sums -------
 FIELDS_TOTALS="'TOTSOMC', 'TOTSOMN', 'TOTLITC', 'TOTLITN', 'CWDC', 'CWDN',

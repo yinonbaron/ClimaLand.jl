@@ -234,9 +234,11 @@ def main():
 
     print("4. mineral N input reconciles against published deposition and fixation")
     dz = dz_decomp(args.soil_params, nlev).reshape(1, -1, 1)
-    # FERT and SOYFIXN are the crop half of the external mineral N input; leaving
-    # them out is exactly the kind of missing term this check exists to catch.
-    needed = ("NDEP_TO_SMINN", "FFIX_TO_SMINN", "FERT_TO_SMINN", "SOYFIXN_TO_SMINN",
+    # FERT is the crop half of the external mineral N input; leaving it out is
+    # exactly the kind of missing term this check exists to catch. Soybean
+    # fixation is absent because use_fun routes it to the plant, so CLM does not
+    # even register the field.
+    needed = ("NDEP_TO_SMINN", "FFIX_TO_SMINN", "FERT_TO_SMINN",
               "NDEP_PROF", "NFIXATION_PROF")
     if all(tape.has(v) for v in needed):
         integ = np.nansum(tape.layers("SMINN_EXT_INPUT_vr", nlev) * dz, axis=1)
@@ -246,7 +248,7 @@ def main():
         ndep_int = np.nansum(tape.layers("NDEP_PROF", nlev) * dz, axis=1)
         nfix_int = np.nansum(tape.layers("NFIXATION_PROF", nlev) * dz, axis=1)
         expected = (tape.get("NDEP_TO_SMINN")[0] + tape.get("FERT_TO_SMINN")[0]) * ndep_int \
-            + (tape.get("FFIX_TO_SMINN")[0] + tape.get("SOYFIXN_TO_SMINN")[0]) * nfix_int
+            + tape.get("FFIX_TO_SMINN")[0] * nfix_int
         good = np.isfinite(integ) & np.isfinite(expected) & (np.abs(expected) > 0)
         if good.any():
             rel = np.abs(integ[good] - expected[good]) / np.abs(expected[good])
