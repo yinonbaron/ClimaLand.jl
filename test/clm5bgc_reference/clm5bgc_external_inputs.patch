@@ -1,0 +1,759 @@
+--- a/clm_instMod.F90
++++ b/clm_instMod.F90
+@@ -81,6 +81,7 @@
+   use SurfaceAlbedoMod                , only : SurfaceAlbedoInitTimeConst 
+   use LakeCon                         , only : LakeConInit 
+   use SoilBiogeochemPrecisionControlMod, only: SoilBiogeochemPrecisionControlInit
++  use SoilBiogeochemExternalInputMod  , only : SoilBiogeochemExternalInputInit
+   !
+   implicit none
+   public   ! By default everything is public 
+@@ -389,6 +390,11 @@
+        call SoilBiogeochemPrecisionControlInit( soilbiogeochem_carbonstate_inst, c13_soilbiogeochem_carbonstate_inst, &
+                                                 c14_soilbiogeochem_carbonstate_inst, soilbiogeochem_nitrogenstate_inst)
+ 
++       ! Diagnostics for the soil biogeochemistry input boundary. Must follow
++       ! the decomposition cascade setup above: the pool names come from the
++       ! cascade, not from literals.
++       call SoilBiogeochemExternalInputInit(bounds)
++
+     end if ! end of if use_cn 
+ 
+     ! Note - always call Init for bgc_vegetation_inst: some pieces need to be initialized always
+--- a/CNCStateUpdate1Mod.F90
++++ b/CNCStateUpdate1Mod.F90
+@@ -7,7 +7,9 @@
+   use shr_kind_mod                       , only : r8 => shr_kind_r8
+   use shr_log_mod                        , only : errMsg => shr_log_errMsg
+   use clm_varpar                         , only : ndecomp_cascade_transitions, nlevdecomp
++  use clm_varpar                         , only : ndecomp_pools
+   use clm_time_manager                   , only : get_step_size, get_step_size_real
++  use SoilBiogeochemExternalInputMod     , only : ext_transp_c_col, ext_direct_c_col
+   use clm_varpar                         , only : i_met_lit, i_cel_lit, i_lig_lit, i_cwd
+   use pftconMod                          , only : npcropmin, nc3crop, pftcon
+   use abortutils                         , only : endrun
+@@ -34,7 +36,8 @@
+ 
+   !-----------------------------------------------------------------------
+   subroutine CStateUpdateDynPatch(bounds, num_soilc_with_inactive, filter_soilc_with_inactive, &
+-       cnveg_carbonflux_inst, cnveg_carbonstate_inst, soilbiogeochem_carbonstate_inst)
++       cnveg_carbonflux_inst, cnveg_carbonstate_inst, soilbiogeochem_carbonstate_inst, &
++       instrument_c12_in)
+     !
+     ! !DESCRIPTION:
+     ! Update carbon states based on fluxes from dyn_cnbal_patch
+@@ -46,8 +49,11 @@
+     type(cnveg_carbonflux_type)           , intent(in)    :: cnveg_carbonflux_inst
+     type(cnveg_carbonstate_type)          , intent(inout) :: cnveg_carbonstate_inst
+     type(soilbiogeochem_carbonstate_type) , intent(inout) :: soilbiogeochem_carbonstate_inst
++    ! .true. only on the c12 call, so the input diagnostic is not fed isotope fluxes
++    logical, intent(in), optional :: instrument_c12_in
+     !
+     ! !LOCAL VARIABLES:
++    logical  :: instrument_c12
+     integer  :: c   ! column index
+     integer  :: fc  ! column filter index
+     integer  :: g   ! gridcell index
+@@ -63,6 +69,9 @@
+          cs_soil => soilbiogeochem_carbonstate_inst &
+          )
+ 
++    instrument_c12 = .false.
++    if (present(instrument_c12_in)) instrument_c12 = instrument_c12_in
++
+     dt = get_step_size_real()
+ 
+     if (.not. use_fates) then
+@@ -77,6 +86,19 @@
+                   cf_veg%dwt_frootc_to_litr_lig_c_col(c,j) * dt
+              cs_soil%decomp_cpools_vr_col(c,j,i_cwd) = cs_soil%decomp_cpools_vr_col(c,j,i_cwd) + &
+                   ( cf_veg%dwt_livecrootc_to_cwdc_col(c,j) + cf_veg%dwt_deadcrootc_to_cwdc_col(c,j) ) * dt
++
++             ! direct-path input diagnostic: dynamic landuse. Guarded because
++             ! this routine is called again for c13 and c14 with isotope fluxes.
++             if (instrument_c12) then
++                ext_direct_c_col(c,j,i_met_lit) = ext_direct_c_col(c,j,i_met_lit) + &
++                     cf_veg%dwt_frootc_to_litr_met_c_col(c,j)
++                ext_direct_c_col(c,j,i_cel_lit) = ext_direct_c_col(c,j,i_cel_lit) + &
++                     cf_veg%dwt_frootc_to_litr_cel_c_col(c,j)
++                ext_direct_c_col(c,j,i_lig_lit) = ext_direct_c_col(c,j,i_lig_lit) + &
++                     cf_veg%dwt_frootc_to_litr_lig_c_col(c,j)
++                ext_direct_c_col(c,j,i_cwd) = ext_direct_c_col(c,j,i_cwd) + &
++                     cf_veg%dwt_livecrootc_to_cwdc_col(c,j) + cf_veg%dwt_deadcrootc_to_cwdc_col(c,j)
++             end if
+           end do
+        end do
+ 
+@@ -142,7 +164,8 @@
+   !-----------------------------------------------------------------------
+   subroutine CStateUpdate1( num_soilc, filter_soilc, num_soilp, filter_soilp, &
+        crop_inst, cnveg_carbonflux_inst, cnveg_carbonstate_inst, &
+-       soilbiogeochem_carbonflux_inst, dribble_crophrv_xsmrpool_2atm)
++       soilbiogeochem_carbonflux_inst, dribble_crophrv_xsmrpool_2atm, &
++       instrument_c12_in)
+     !
+     ! !DESCRIPTION:
+     ! On the radiation time step, update all the prognostic carbon state
+@@ -159,8 +182,11 @@
+     type(cnveg_carbonstate_type)         , intent(inout) :: cnveg_carbonstate_inst
+     type(soilbiogeochem_carbonflux_type) , intent(inout) :: soilbiogeochem_carbonflux_inst
+     logical                              , intent(in)    :: dribble_crophrv_xsmrpool_2atm
++    ! .true. only on the c12 call, so the input diagnostic is not fed isotope fluxes
++    logical, intent(in), optional :: instrument_c12_in
+     !
+     ! !LOCAL VARIABLES:
++    logical  :: instrument_c12
+     integer  :: c,p,j,k,l ! indices
+     integer  :: fp,fc     ! filter indices
+     real(r8) :: dt        ! radiation time step (seconds)
+@@ -187,6 +213,9 @@
+       ! set time steps
+       dt = real( get_step_size(), r8 )
+ 
++      instrument_c12 = .false.
++      if (present(instrument_c12_in)) instrument_c12 = instrument_c12_in
++
+       ! Below is the input into the soil biogeochemistry model
+ 
+       ! plant to litter fluxes
+@@ -221,7 +250,22 @@
+             end do
+          end do
+       endif
+-         
++
++      ! Transported-path input diagnostic. At this point decomp_cpools_sourcesink_col
++      ! holds the external inputs and nothing else: the cascade terms below are the
++      ! next thing written into it. Snapshotting the whole array here is therefore
++      ! exactly lossless and needs no enumeration of the contributing terms.
++      if (instrument_c12) then
++         do l = 1, ndecomp_pools
++            do j = 1,nlevdecomp
++               do fc = 1,num_soilc
++                  c = filter_soilc(fc)
++                  ext_transp_c_col(c,j,l) = cf_soil%decomp_cpools_sourcesink_col(c,j,l) / dt
++               end do
++            end do
++         end do
++      end if
++
+       ! litter and SOM HR fluxes
+       do k = 1, ndecomp_cascade_transitions
+          do j = 1,nlevdecomp
+--- a/CNCStateUpdate2Mod.F90
++++ b/CNCStateUpdate2Mod.F90
+@@ -10,6 +10,7 @@
+   use abortutils                     , only : endrun
+   use clm_time_manager               , only : get_step_size
+   use clm_varpar                     , only : nlevdecomp, i_met_lit, i_cel_lit, i_lig_lit, i_cwd
++  use SoilBiogeochemExternalInputMod , only : ext_direct_c_col
+   use CNvegCarbonStateType           , only : cnveg_carbonstate_type
+   use CNVegCarbonFluxType            , only : cnveg_carbonflux_type
+   use SoilBiogeochemCarbonStatetype  , only : soilbiogeochem_carbonstate_type
+@@ -26,7 +27,8 @@
+ 
+   !-----------------------------------------------------------------------
+   subroutine CStateUpdate2(num_soilc, filter_soilc, num_soilp, filter_soilp, &
+-       cnveg_carbonflux_inst, cnveg_carbonstate_inst, soilbiogeochem_carbonstate_inst)
++       cnveg_carbonflux_inst, cnveg_carbonstate_inst, soilbiogeochem_carbonstate_inst, &
++       instrument_c12_in)
+     !
+     ! !DESCRIPTION:
+     ! On the radiation time step, update all the prognostic carbon state
+@@ -40,8 +42,11 @@
+     type(cnveg_carbonflux_type)            , intent(in)    :: cnveg_carbonflux_inst
+     type(cnveg_carbonstate_type)           , intent(inout) :: cnveg_carbonstate_inst
+     type(soilbiogeochem_carbonstate_type)  , intent(inout) :: soilbiogeochem_carbonstate_inst
++    ! .true. only on the c12 call, so the input diagnostic is not fed isotope fluxes
++    logical, intent(in), optional :: instrument_c12_in
+     !
+     ! !LOCAL VARIABLES:
++    logical  :: instrument_c12
+     integer  :: c ,p,j ! indices
+     integer  :: fp,fc  ! lake filter indices
+     real(r8) :: dt     ! radiation time step (seconds)
+@@ -57,12 +62,27 @@
+       ! set time steps
+       dt = real( get_step_size(), r8 )
+ 
++      instrument_c12 = .false.
++      if (present(instrument_c12_in)) instrument_c12 = instrument_c12_in
++
+       ! column level carbon fluxes from gap-phase mortality
+       do j = 1,nlevdecomp
+          ! column loop
+          do fc = 1,num_soilc
+             c = filter_soilc(fc)
+ 
++            ! direct-path input diagnostic: gap mortality
++            if (instrument_c12) then
++               ext_direct_c_col(c,j,i_met_lit) = ext_direct_c_col(c,j,i_met_lit) + &
++                    cf_veg%gap_mortality_c_to_litr_met_c_col(c,j)
++               ext_direct_c_col(c,j,i_cel_lit) = ext_direct_c_col(c,j,i_cel_lit) + &
++                    cf_veg%gap_mortality_c_to_litr_cel_c_col(c,j)
++               ext_direct_c_col(c,j,i_lig_lit) = ext_direct_c_col(c,j,i_lig_lit) + &
++                    cf_veg%gap_mortality_c_to_litr_lig_c_col(c,j)
++               ext_direct_c_col(c,j,i_cwd) = ext_direct_c_col(c,j,i_cwd) + &
++                    cf_veg%gap_mortality_c_to_cwdc_col(c,j)
++            end if
++
+             ! column gap mortality fluxes
+             cs_soil%decomp_cpools_vr_col(c,j,i_met_lit) = &
+                  cs_soil%decomp_cpools_vr_col(c,j,i_met_lit) + cf_veg%gap_mortality_c_to_litr_met_c_col(c,j) * dt
+@@ -134,7 +154,8 @@
+ 
+   !-----------------------------------------------------------------------
+   subroutine CStateUpdate2h(num_soilc, filter_soilc, num_soilp, filter_soilp, &
+-       cnveg_carbonflux_inst, cnveg_carbonstate_inst, soilbiogeochem_carbonstate_inst)
++       cnveg_carbonflux_inst, cnveg_carbonstate_inst, soilbiogeochem_carbonstate_inst, &
++       instrument_c12_in)
+     !
+     ! !DESCRIPTION:
+     ! Update all the prognostic carbon state
+@@ -148,8 +169,11 @@
+     type(cnveg_carbonflux_type)            , intent(in)    :: cnveg_carbonflux_inst
+     type(cnveg_carbonstate_type)           , intent(inout) :: cnveg_carbonstate_inst
+     type(soilbiogeochem_carbonstate_type)  , intent(inout) :: soilbiogeochem_carbonstate_inst
++    ! .true. only on the c12 call, so the input diagnostic is not fed isotope fluxes
++    logical, intent(in), optional :: instrument_c12_in
+     !
+     ! !LOCAL VARIABLES:
++    logical :: instrument_c12
+     integer :: c,p,j,k,l ! indices
+     integer :: fp,fc     ! lake filter indices
+     real(r8):: dt        ! radiation time step (seconds)
+@@ -164,11 +188,26 @@
+       ! set time steps
+       dt = real( get_step_size(), r8 )
+ 
++      instrument_c12 = .false.
++      if (present(instrument_c12_in)) instrument_c12 = instrument_c12_in
++
+       ! column level carbon fluxes from harvest mortality
+       do j = 1, nlevdecomp
+          do fc = 1,num_soilc
+             c = filter_soilc(fc)
+ 
++            ! direct-path input diagnostic: harvest
++            if (instrument_c12) then
++               ext_direct_c_col(c,j,i_met_lit) = ext_direct_c_col(c,j,i_met_lit) + &
++                    cf_veg%harvest_c_to_litr_met_c_col(c,j)
++               ext_direct_c_col(c,j,i_cel_lit) = ext_direct_c_col(c,j,i_cel_lit) + &
++                    cf_veg%harvest_c_to_litr_cel_c_col(c,j)
++               ext_direct_c_col(c,j,i_lig_lit) = ext_direct_c_col(c,j,i_lig_lit) + &
++                    cf_veg%harvest_c_to_litr_lig_c_col(c,j)
++               ext_direct_c_col(c,j,i_cwd) = ext_direct_c_col(c,j,i_cwd) + &
++                    cf_veg%harvest_c_to_cwdc_col(c,j)
++            end if
++
+             ! column harvest fluxes
+             cs_soil%decomp_cpools_vr_col(c,j,i_met_lit) = &
+                  cs_soil%decomp_cpools_vr_col(c,j,i_met_lit) + cf_veg%harvest_c_to_litr_met_c_col(c,j) * dt
+--- a/CNCStateUpdate3Mod.F90
++++ b/CNCStateUpdate3Mod.F90
+@@ -13,6 +13,7 @@
+   use CNVegCarbonStateType          , only : cnveg_carbonstate_type
+   use CNVegCarbonFluxType           , only : cnveg_carbonflux_type
+   use SoilBiogeochemCarbonStateType , only : soilbiogeochem_carbonstate_type
++  use SoilBiogeochemExternalInputMod, only : ext_direct_c_col
+   !
+   implicit none
+   private
+@@ -25,7 +26,8 @@
+ 
+   !-----------------------------------------------------------------------
+   subroutine CStateUpdate3( num_soilc, filter_soilc, num_soilp, filter_soilp, &
+-       cnveg_carbonflux_inst, cnveg_carbonstate_inst, soilbiogeochem_carbonstate_inst)
++       cnveg_carbonflux_inst, cnveg_carbonstate_inst, soilbiogeochem_carbonstate_inst, &
++       instrument_c12_in)
+     !
+     ! !DESCRIPTION:
+     ! On the radiation time step, update all the prognostic carbon state
+@@ -39,8 +41,11 @@
+     type(cnveg_carbonflux_type)            , intent(in)    :: cnveg_carbonflux_inst
+     type(cnveg_carbonstate_type)           , intent(inout) :: cnveg_carbonstate_inst
+     type(soilbiogeochem_carbonstate_type)  , intent(inout) :: soilbiogeochem_carbonstate_inst
++    ! .true. only on the c12 call, so the input diagnostic is not fed isotope fluxes
++    logical, intent(in), optional :: instrument_c12_in
+     !
+     ! !LOCAL VARIABLES:
++    logical :: instrument_c12
+     integer :: c,p,j,l,k ! indices
+     integer :: fp,fc     ! lake filter indices
+     real(r8):: dt        ! radiation time step (seconds)
+@@ -55,10 +60,26 @@
+       ! set time steps
+       dt = real( get_step_size(), r8 )
+ 
++      instrument_c12 = .false.
++      if (present(instrument_c12_in)) instrument_c12 = instrument_c12_in
++
+       ! column level carbon fluxes from fire
+       do j = 1, nlevdecomp
+          do fc = 1,num_soilc
+             c = filter_soilc(fc)
++
++            ! direct-path input diagnostic: uncombusted fire mortality
++            if (instrument_c12) then
++               ext_direct_c_col(c,j,i_cwd) = ext_direct_c_col(c,j,i_cwd) + &
++                    cf_veg%fire_mortality_c_to_cwdc_col(c,j)
++               ext_direct_c_col(c,j,i_met_lit) = ext_direct_c_col(c,j,i_met_lit) + &
++                    cf_veg%m_c_to_litr_met_fire_col(c,j)
++               ext_direct_c_col(c,j,i_cel_lit) = ext_direct_c_col(c,j,i_cel_lit) + &
++                    cf_veg%m_c_to_litr_cel_fire_col(c,j)
++               ext_direct_c_col(c,j,i_lig_lit) = ext_direct_c_col(c,j,i_lig_lit) + &
++                    cf_veg%m_c_to_litr_lig_fire_col(c,j)
++            end if
++
+             ! patch-level wood to column-level CWD (uncombusted wood)
+             cs_soil%decomp_cpools_vr_col(c,j,i_cwd) = cs_soil%decomp_cpools_vr_col(c,j,i_cwd) + &
+                  cf_veg%fire_mortality_c_to_cwdc_col(c,j) * dt
+@@ -78,6 +99,12 @@
+          do j = 1, nlevdecomp
+             do fc = 1,num_soilc
+                c = filter_soilc(fc)
++               ! direct-path removal diagnostic: combustion out of the pools
++               if (instrument_c12) then
++                  ext_direct_c_col(c,j,l) = ext_direct_c_col(c,j,l) - &
++                       cf_veg%m_decomp_cpools_to_fire_vr_col(c,j,l)
++               end if
++
+                cs_soil%decomp_cpools_vr_col(c,j,l) = cs_soil%decomp_cpools_vr_col(c,j,l) - &
+                     cf_veg%m_decomp_cpools_to_fire_vr_col(c,j,l) * dt
+             end do
+--- a/CNDriverMod.F90
++++ b/CNDriverMod.F90
+@@ -550,7 +550,8 @@
+     ! Update all prognostic carbon state variables (except for gap-phase mortality and fire fluxes)
+     call CStateUpdate1( num_soilc, filter_soilc, num_soilp, filter_soilp, &
+          crop_inst, cnveg_carbonflux_inst, cnveg_carbonstate_inst, &
+-         soilbiogeochem_carbonflux_inst, dribble_crophrv_xsmrpool_2atm)
++         soilbiogeochem_carbonflux_inst, dribble_crophrv_xsmrpool_2atm, &
++         instrument_c12_in=.true.)
+     if ( use_c13 ) then
+        call CStateUpdate1(num_soilc, filter_soilc, num_soilp, filter_soilp, &
+             crop_inst, c13_cnveg_carbonflux_inst, c13_cnveg_carbonstate_inst, &
+@@ -638,7 +639,8 @@
+ 
+     ! Update all the prognostic carbon state variables affected by gap-phase mortality fluxes
+     call CStateUpdate2(num_soilc, filter_soilc, num_soilp, filter_soilp, &
+-         cnveg_carbonflux_inst, cnveg_carbonstate_inst, soilbiogeochem_carbonstate_inst)
++         cnveg_carbonflux_inst, cnveg_carbonstate_inst, soilbiogeochem_carbonstate_inst, &
++         instrument_c12_in=.true.)
+     if ( use_c13 ) then
+        call CStateUpdate2(num_soilc, filter_soilc, num_soilp, filter_soilp, &
+             c13_cnveg_carbonflux_inst, c13_cnveg_carbonstate_inst, c13_soilbiogeochem_carbonstate_inst)
+@@ -679,7 +681,8 @@
+     end if
+ 
+     call CStateUpdate2h( num_soilc, filter_soilc,  num_soilp, filter_soilp, &
+-         cnveg_carbonflux_inst, cnveg_carbonstate_inst, soilbiogeochem_carbonstate_inst)
++         cnveg_carbonflux_inst, cnveg_carbonstate_inst, soilbiogeochem_carbonstate_inst, &
++         instrument_c12_in=.true.)
+     if ( use_c13 ) then
+        call CStateUpdate2h(num_soilc, filter_soilc, num_soilp, filter_soilp, &
+             c13_cnveg_carbonflux_inst, c13_cnveg_carbonstate_inst, c13_soilbiogeochem_carbonstate_inst)
+@@ -788,7 +791,8 @@
+     end if
+ 
+     call CStateUpdate3( num_soilc, filter_soilc, num_soilp, filter_soilp, &
+-         cnveg_carbonflux_inst, cnveg_carbonstate_inst, soilbiogeochem_carbonstate_inst)
++         cnveg_carbonflux_inst, cnveg_carbonstate_inst, soilbiogeochem_carbonstate_inst, &
++         instrument_c12_in=.true.)
+ 
+     if ( use_c13 ) then
+        call CStateUpdate3( num_soilc, filter_soilc, num_soilp, filter_soilp, &
+--- a/CNNStateUpdate1Mod.F90
++++ b/CNNStateUpdate1Mod.F90
+@@ -17,7 +17,8 @@
+   use CNVegNitrogenFluxType           , only : cnveg_nitrogenflux_type
+   use SoilBiogeochemNitrogenFluxType  , only : soilbiogeochem_nitrogenflux_type
+   use SoilBiogeochemNitrogenStateType , only : soilbiogeochem_nitrogenstate_type
+-  use PatchType                       , only : patch                
++  use PatchType                       , only : patch
++  use SoilBiogeochemExternalInputMod  , only : ext_transp_n_col, ext_direct_n_col
+   !
+   implicit none
+   private
+@@ -73,6 +74,16 @@
+                nf_veg%dwt_frootn_to_litr_lig_n_col(c,j) * dt
+           ns_soil%decomp_npools_vr_col(c,j,i_cwd) = ns_soil%decomp_npools_vr_col(c,j,i_cwd) + &
+                ( nf_veg%dwt_livecrootn_to_cwdn_col(c,j) + nf_veg%dwt_deadcrootn_to_cwdn_col(c,j) ) * dt
++
++          ! direct-path input diagnostic: dynamic landuse
++          ext_direct_n_col(c,j,i_met_lit) = ext_direct_n_col(c,j,i_met_lit) + &
++               nf_veg%dwt_frootn_to_litr_met_n_col(c,j)
++          ext_direct_n_col(c,j,i_cel_lit) = ext_direct_n_col(c,j,i_cel_lit) + &
++               nf_veg%dwt_frootn_to_litr_cel_n_col(c,j)
++          ext_direct_n_col(c,j,i_lig_lit) = ext_direct_n_col(c,j,i_lig_lit) + &
++               nf_veg%dwt_frootn_to_litr_lig_n_col(c,j)
++          ext_direct_n_col(c,j,i_cwd) = ext_direct_n_col(c,j,i_cwd) + &
++               nf_veg%dwt_livecrootn_to_cwdn_col(c,j) + nf_veg%dwt_deadcrootn_to_cwdn_col(c,j)
+        end do
+     end do
+ 
+@@ -145,6 +156,18 @@
+          end do
+       end do
+ 
++      ! Transported-path input diagnostic. decomp_npools_sourcesink_col holds
++      ! the external inputs and nothing else at this point; the cascade terms
++      ! are written into it further down.
++      do l = 1, ndecomp_pools
++         do j = 1, nlevdecomp
++            do fc = 1,num_soilc
++               c = filter_soilc(fc)
++               ext_transp_n_col(c,j,l) = nf_soil%decomp_npools_sourcesink_col(c,j,l) / dt
++            end do
++         end do
++      end do
++
+       do fp = 1,num_soilp
+          p = filter_soilp(fp)
+ 
+--- a/CNNStateUpdate2Mod.F90
++++ b/CNNStateUpdate2Mod.F90
+@@ -13,6 +13,7 @@
+   use CNVegNitrogenStateType          , only : cnveg_nitrogenstate_type
+   use CNVegNitrogenFluxType           , only : cnveg_nitrogenflux_type
+   use SoilBiogeochemNitrogenStateType , only : soilbiogeochem_nitrogenstate_type
++  use SoilBiogeochemExternalInputMod  , only : ext_direct_n_col
+   !
+   implicit none
+   private
+@@ -64,6 +65,16 @@
+          do fc = 1,num_soilc
+             c = filter_soilc(fc)
+ 
++            ! direct-path input diagnostic: gap mortality
++            ext_direct_n_col(c,j,i_met_lit) = ext_direct_n_col(c,j,i_met_lit) + &
++                 nf_veg%gap_mortality_n_to_litr_met_n_col(c,j)
++            ext_direct_n_col(c,j,i_cel_lit) = ext_direct_n_col(c,j,i_cel_lit) + &
++                 nf_veg%gap_mortality_n_to_litr_cel_n_col(c,j)
++            ext_direct_n_col(c,j,i_lig_lit) = ext_direct_n_col(c,j,i_lig_lit) + &
++                 nf_veg%gap_mortality_n_to_litr_lig_n_col(c,j)
++            ext_direct_n_col(c,j,i_cwd) = ext_direct_n_col(c,j,i_cwd) + &
++                 nf_veg%gap_mortality_n_to_cwdn_col(c,j)
++
+             ns_soil%decomp_npools_vr_col(c,j,i_met_lit) = &
+                  ns_soil%decomp_npools_vr_col(c,j,i_met_lit) + nf_veg%gap_mortality_n_to_litr_met_n_col(c,j) * dt
+             ns_soil%decomp_npools_vr_col(c,j,i_cel_lit) = &
+@@ -169,6 +180,16 @@
+       do j = 1,nlevdecomp
+          do fc = 1,num_soilc
+             c = filter_soilc(fc)
++            ! direct-path input diagnostic: harvest
++            ext_direct_n_col(c,j,i_met_lit) = ext_direct_n_col(c,j,i_met_lit) + &
++                 nf_veg%harvest_n_to_litr_met_n_col(c,j)
++            ext_direct_n_col(c,j,i_cel_lit) = ext_direct_n_col(c,j,i_cel_lit) + &
++                 nf_veg%harvest_n_to_litr_cel_n_col(c,j)
++            ext_direct_n_col(c,j,i_lig_lit) = ext_direct_n_col(c,j,i_lig_lit) + &
++                 nf_veg%harvest_n_to_litr_lig_n_col(c,j)
++            ext_direct_n_col(c,j,i_cwd) = ext_direct_n_col(c,j,i_cwd) + &
++                 nf_veg%harvest_n_to_cwdn_col(c,j)
++
+             ns_soil%decomp_npools_vr_col(c,j,i_met_lit) = &
+                  ns_soil%decomp_npools_vr_col(c,j,i_met_lit) + nf_veg%harvest_n_to_litr_met_n_col(c,j) * dt
+             ns_soil%decomp_npools_vr_col(c,j,i_cel_lit) = &
+--- a/CNNStateUpdate3Mod.F90
++++ b/CNNStateUpdate3Mod.F90
+@@ -15,6 +15,7 @@
+   use CNVegNitrogenFluxType           , only : cnveg_nitrogenflux_type
+   use SoilBiogeochemNitrogenStateType , only : soilbiogeochem_nitrogenstate_type
+   use SoilBiogeochemNitrogenFluxType  , only : soilbiogeochem_nitrogenflux_type
++  use SoilBiogeochemExternalInputMod  , only : ext_direct_n_col
+   !
+   implicit none
+   private
+@@ -78,6 +79,16 @@
+                ns_soil%sminn_vr_col(c,j) = ns_soil%smin_no3_vr_col(c,j) + ns_soil%smin_nh4_vr_col(c,j)
+             end if
+ 
++            ! direct-path input diagnostic: uncombusted fire mortality
++            ext_direct_n_col(c,j,i_cwd) = ext_direct_n_col(c,j,i_cwd) + &
++                 nf_veg%fire_mortality_n_to_cwdn_col(c,j)
++            ext_direct_n_col(c,j,i_met_lit) = ext_direct_n_col(c,j,i_met_lit) + &
++                 nf_veg%m_n_to_litr_met_fire_col(c,j)
++            ext_direct_n_col(c,j,i_cel_lit) = ext_direct_n_col(c,j,i_cel_lit) + &
++                 nf_veg%m_n_to_litr_cel_fire_col(c,j)
++            ext_direct_n_col(c,j,i_lig_lit) = ext_direct_n_col(c,j,i_lig_lit) + &
++                 nf_veg%m_n_to_litr_lig_fire_col(c,j)
++
+             ! column level nitrogen fluxes from fire
+             ! patch-level wood to column-level CWD (uncombusted wood)
+             ns_soil%decomp_npools_vr_col(c,j,i_cwd) = ns_soil%decomp_npools_vr_col(c,j,i_cwd) + &
+@@ -99,6 +110,10 @@
+             ! column loop
+             do fc = 1,num_soilc
+                c = filter_soilc(fc)
++               ! direct-path removal diagnostic: combustion out of the pools
++               ext_direct_n_col(c,j,l) = ext_direct_n_col(c,j,l) - &
++                    nf_veg%m_decomp_npools_to_fire_vr_col(c,j,l)
++
+                ns_soil%decomp_npools_vr_col(c,j,l) = ns_soil%decomp_npools_vr_col(c,j,l) - &
+                     nf_veg%m_decomp_npools_to_fire_vr_col(c,j,l) * dt
+             end do
+--- a/CNVegetationFacade.F90
++++ b/CNVegetationFacade.F90
+@@ -91,6 +91,7 @@
+   use dynCNDVMod                      , only : dynCNDV_init, dynCNDV_interp
+   use CNPrecisionControlMod           , only: CNPrecisionControl
+   use SoilBiogeochemPrecisionControlMod , only: SoilBiogeochemPrecisionControl
++  use SoilBiogeochemExternalInputMod  , only : SoilBiogeochemExternalInputZeroDirect
+   !
+   implicit none
+   private
+@@ -702,10 +703,15 @@
+     ! The filters here need to include inactive points as well as active points so that
+     ! we correctly update column states in columns that have just shrunk to 0 area -
+     ! since those column states are still important in the following dyn_cnbal_col.
++    ! Reset the direct-path input diagnostics here rather than in the flux
++    ! types' SetValues, which runs later (at the top of CNDriverNoLeaching) and
++    ! would zero away the dynamic-landuse contribution applied just below.
++    call SoilBiogeochemExternalInputZeroDirect(num_soilc_with_inactive, filter_soilc_with_inactive)
++
+     call t_startf('CNUpdateDynPatch')
+     call CStateUpdateDynPatch(bounds, num_soilc_with_inactive, filter_soilc_with_inactive, &
+          this%cnveg_carbonflux_inst, this%cnveg_carbonstate_inst, &
+-         soilbiogeochem_carbonstate_inst)
++         soilbiogeochem_carbonstate_inst, instrument_c12_in=.true.)
+     if (use_c13) then
+        call CStateUpdateDynPatch(bounds, num_soilc_with_inactive, filter_soilc_with_inactive, &
+             this%c13_cnveg_carbonflux_inst, this%c13_cnveg_carbonstate_inst, &
+--- /dev/null
++++ b/SoilBiogeochemExternalInputMod.F90
+@@ -0,0 +1,181 @@
++module SoilBiogeochemExternalInputMod
++
++  !-----------------------------------------------------------------------
++  ! !DESCRIPTION:
++  ! Instrumentation for the soil biogeochemistry input boundary. Reports, as
++  ! history output, the external carbon and nitrogen entering each decomposing
++  ! pool at each layer. Stock CLM registers none of these as history fields at
++  ! any frequency, so without this an offline translation of the soil module
++  ! cannot be forced.
++  !
++  ! This module adds diagnostics only. It reads state that CLM already computes
++  ! and never writes back into it, so a run with it active is bit-identical to
++  ! a run without it.
++  !
++  ! TWO aggregate arrays per species, split by CLM's CODE PATH rather than by
++  ! source process:
++  !
++  !   transported  accumulated into decomp_[cn]pools_sourcesink_col, which
++  !                SoilBiogeochemLittVertTransp consumes as the right-hand side
++  !                of the implicit vertical transport solve. These inputs are
++  !                transport-coupled within the timestep. Written by
++  !                C/NStateUpdate1 (phenology).
++  !
++  !   direct       written straight into decomp_[cn]pools_vr_col, either before
++  !                the solve (dynamic landuse, in C/NStateUpdateDynPatch) or
++  !                after it (gap mortality, harvest, fire), never entering the
++  !                solve's right-hand side.
++  !
++  ! Aggregating WITHIN a path is exactly lossless: those terms are already
++  ! summed into the same array at the same point in CLM's sequence, so their sum
++  ! carries everything the soil module ever sees. Aggregating ACROSS paths would
++  ! move the gap-mortality and fire inputs into a solve they never entered,
++  ! which is a systematic bias on CWD -- the dominant input to the slowest pool.
++  ! Do not combine them.
++  !
++  ! A third array carries the external mineral nitrogen input (deposition,
++  ! fixation, fertilization, soybean fixation) with its vertical profile already
++  ! applied. That is an input to sminn/smin_nh4, not to a decomposing pool, so
++  ! it is neither of the two paths above.
++  !
++  ! Units are per second, matching CLM's flux convention: a translation stepping
++  ! at dt multiplies by dt. Values are spval on columns outside the soil filter.
++  !-----------------------------------------------------------------------
++  use shr_kind_mod                       , only : r8 => shr_kind_r8
++  use decompMod                          , only : bounds_type
++  use clm_varpar                         , only : nlevdecomp_full, nlevsoi, ndecomp_pools
++  use clm_varcon                         , only : spval
++  use SoilBiogeochemDecompCascadeConType , only : decomp_cascade_con
++  !
++  implicit none
++  private
++  !
++  ! !PUBLIC DATA:
++  ! (begc:endc, 1:nlevdecomp_full, 1:ndecomp_pools), gC/m^3/s or gN/m^3/s
++  real(r8), public, pointer :: ext_transp_c_col(:,:,:) => null()
++  real(r8), public, pointer :: ext_direct_c_col(:,:,:) => null()
++  real(r8), public, pointer :: ext_transp_n_col(:,:,:) => null()
++  real(r8), public, pointer :: ext_direct_n_col(:,:,:) => null()
++  ! (begc:endc, 1:nlevdecomp_full), gN/m^3/s
++  real(r8), public, pointer :: ext_sminn_input_col(:,:) => null()
++  !
++  ! !PUBLIC MEMBER FUNCTIONS:
++  public :: SoilBiogeochemExternalInputInit        ! allocate and register history fields
++  public :: SoilBiogeochemExternalInputZeroDirect  ! reset the direct-path accumulators
++  !-----------------------------------------------------------------------
++
++contains
++
++  !-----------------------------------------------------------------------
++  subroutine SoilBiogeochemExternalInputInit(bounds)
++    !
++    ! !DESCRIPTION:
++    ! Allocate the aggregates and register them as history fields. Must be
++    ! called after the decomposition cascade constants are set up, because the
++    ! pool names come from the cascade rather than from literals.
++    !
++    ! The carbon fields are registered on levsoi and the nitrogen fields on
++    ! levdcmp, so that each aggregate sits on the same vertical axis as the pool
++    ! it feeds -- which is how stock CLM already writes the pools themselves.
++    !
++    ! !USES:
++    use histFileMod, only : hist_addfld2d
++    !
++    ! !ARGUMENTS:
++    type(bounds_type), intent(in) :: bounds
++    !
++    ! !LOCAL VARIABLES:
++    integer           :: l
++    integer           :: begc, endc
++    character(24)     :: fieldname
++    character(100)    :: longname
++    real(r8), pointer :: data2dptr(:,:)
++    !-----------------------------------------------------------------------
++
++    begc = bounds%begc; endc = bounds%endc
++
++    allocate(ext_transp_c_col(begc:endc, 1:nlevdecomp_full, 1:ndecomp_pools))
++    allocate(ext_direct_c_col(begc:endc, 1:nlevdecomp_full, 1:ndecomp_pools))
++    allocate(ext_transp_n_col(begc:endc, 1:nlevdecomp_full, 1:ndecomp_pools))
++    allocate(ext_direct_n_col(begc:endc, 1:nlevdecomp_full, 1:ndecomp_pools))
++    allocate(ext_sminn_input_col(begc:endc, 1:nlevdecomp_full))
++
++    ext_transp_c_col(:,:,:)  = spval
++    ext_direct_c_col(:,:,:)  = spval
++    ext_transp_n_col(:,:,:)  = spval
++    ext_direct_n_col(:,:,:)  = spval
++    ext_sminn_input_col(:,:) = spval
++
++    do l = 1, ndecomp_pools
++       data2dptr => ext_transp_c_col(:,1:nlevsoi,l)
++       fieldname = trim(decomp_cascade_con%decomp_pool_name_history(l))//'C_EXT_TRANSP_vr'
++       longname  = trim(decomp_cascade_con%decomp_pool_name_history(l))// &
++            ' external C input on the transported path (enters the vertical transport solve)'
++       call hist_addfld2d (fname=fieldname, units='gC/m^3/s', type2d='levsoi', &
++            avgflag='A', long_name=longname, ptr_col=data2dptr, default='inactive')
++
++       data2dptr => ext_direct_c_col(:,1:nlevsoi,l)
++       fieldname = trim(decomp_cascade_con%decomp_pool_name_history(l))//'C_EXT_DIRECT_vr'
++       longname  = trim(decomp_cascade_con%decomp_pool_name_history(l))// &
++            ' external C input on the direct path (bypasses the vertical transport solve)'
++       call hist_addfld2d (fname=fieldname, units='gC/m^3/s', type2d='levsoi', &
++            avgflag='A', long_name=longname, ptr_col=data2dptr, default='inactive')
++
++       data2dptr => ext_transp_n_col(:,:,l)
++       fieldname = trim(decomp_cascade_con%decomp_pool_name_history(l))//'N_EXT_TRANSP_vr'
++       longname  = trim(decomp_cascade_con%decomp_pool_name_history(l))// &
++            ' external N input on the transported path (enters the vertical transport solve)'
++       call hist_addfld2d (fname=fieldname, units='gN/m^3/s', type2d='levdcmp', &
++            avgflag='A', long_name=longname, ptr_col=data2dptr, default='inactive')
++
++       data2dptr => ext_direct_n_col(:,:,l)
++       fieldname = trim(decomp_cascade_con%decomp_pool_name_history(l))//'N_EXT_DIRECT_vr'
++       longname  = trim(decomp_cascade_con%decomp_pool_name_history(l))// &
++            ' external N input on the direct path (bypasses the vertical transport solve)'
++       call hist_addfld2d (fname=fieldname, units='gN/m^3/s', type2d='levdcmp', &
++            avgflag='A', long_name=longname, ptr_col=data2dptr, default='inactive')
++    end do
++
++    call hist_addfld2d (fname='SMINN_EXT_INPUT_vr', units='gN/m^3/s', type2d='levdcmp', &
++         avgflag='A', &
++         long_name='external mineral N input (deposition, fixation, fertilization) with vertical profile applied', &
++         ptr_col=ext_sminn_input_col, default='inactive')
++
++  end subroutine SoilBiogeochemExternalInputInit
++
++  !-----------------------------------------------------------------------
++  subroutine SoilBiogeochemExternalInputZeroDirect(num_soilc, filter_soilc)
++    !
++    ! !DESCRIPTION:
++    ! Reset the direct-path accumulators at the start of a timestep.
++    !
++    ! This cannot be folded into soilbiogeochem_carbonflux_inst%SetValues, which
++    ! runs at the top of CNDriverNoLeaching: the dynamic-landuse contribution is
++    ! applied earlier in the timestep, in CStateUpdateDynPatch, and would be
++    ! zeroed away. The reset is therefore called from DynamicAreaConservation,
++    ! immediately before the first direct writer.
++    !
++    ! The transported accumulators need no reset because they are assigned, not
++    ! accumulated, in C/NStateUpdate1.
++    !
++    ! !ARGUMENTS:
++    integer, intent(in) :: num_soilc
++    integer, intent(in) :: filter_soilc(:)
++    !
++    ! !LOCAL VARIABLES:
++    integer :: fc, c, j, l
++    !-----------------------------------------------------------------------
++
++    do l = 1, ndecomp_pools
++       do j = 1, nlevdecomp_full
++          do fc = 1, num_soilc
++             c = filter_soilc(fc)
++             ext_direct_c_col(c,j,l) = 0._r8
++             ext_direct_n_col(c,j,l) = 0._r8
++          end do
++       end do
++    end do
++
++  end subroutine SoilBiogeochemExternalInputZeroDirect
++
++end module SoilBiogeochemExternalInputMod
+--- a/SoilBiogeochemNStateUpdate1Mod.F90
++++ b/SoilBiogeochemNStateUpdate1Mod.F90
+@@ -16,7 +16,8 @@
+   use SoilBiogeochemNitrogenfluxType     , only : soilbiogeochem_nitrogenflux_type
+   use SoilBiogeochemDecompCascadeConType , only : decomp_cascade_con
+   use CNSharedParamsMod                  , only : use_fun
+-  use ColumnType                         , only : col 
++  use ColumnType                         , only : col
++  use SoilBiogeochemExternalInputMod     , only : ext_sminn_input_col
+   !
+   implicit none
+   private
+@@ -63,10 +64,27 @@
+       ! set time steps
+       dt = real( get_step_size(), r8 )
+ 
++      ! External mineral N input diagnostic, with the vertical profile already
++      ! applied. Assigned here and accumulated by the crop block below, so it
++      ! carries deposition, fixation, fertilization and soybean fixation
++      ! together -- the whole external input to the mineral N pool.
+       do j = 1, nlevdecomp
+          do fc = 1,num_soilc
+             c = filter_soilc(fc)
+-            if(use_fun)then !RF in FUN logic, the fixed N goes straight into the plant, and not into the SMINN pool. 
++            if (use_fun) then
++               ext_sminn_input_col(c,j) = nf%ndep_to_sminn_col(c) * ndep_prof(c,j) &
++                    + nf%ffix_to_sminn_col(c) * nfixation_prof(c,j)
++            else
++               ext_sminn_input_col(c,j) = nf%ndep_to_sminn_col(c) * ndep_prof(c,j) &
++                    + nf%nfix_to_sminn_col(c) * nfixation_prof(c,j)
++            end if
++         end do
++      end do
++
++      do j = 1, nlevdecomp
++         do fc = 1,num_soilc
++            c = filter_soilc(fc)
++            if(use_fun)then !RF in FUN logic, the fixed N goes straight into the plant, and not into the SMINN pool.
+  	               ! N deposition and fixation (put all into NH4 pool)
+ 	               ns%smin_nh4_vr_col(c,j) = ns%smin_nh4_vr_col(c,j) + nf%ndep_to_sminn_col(c)*dt * ndep_prof(c,j)
+ 	               ns%smin_nh4_vr_col(c,j) = ns%smin_nh4_vr_col(c,j) + nf%ffix_to_sminn_col(c)*dt * nfixation_prof(c,j)
+@@ -97,6 +115,11 @@
+             ! column loop
+             do fc = 1,num_soilc
+                c = filter_soilc(fc)
++
++               ext_sminn_input_col(c,j) = ext_sminn_input_col(c,j) &
++                    + nf%fert_to_sminn_col(c) * ndep_prof(c,j) &
++                    + nf%soyfixn_to_sminn_col(c) * nfixation_prof(c,j)
++
+                if (.not. use_nitrif_denitrif) then
+ 
+                   ! N deposition and fixation

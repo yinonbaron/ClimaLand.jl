@@ -72,3 +72,87 @@ FIELDS_STOCK_TSTEP="$FIELDS_POOLS_C,
 # fluxes is enough to establish the tape's time semantics, and keeping the
 # verification tapes narrow keeps the short run cheap.
 FIELDS_TAPE_SEMANTICS="'SOIL1C_vr', 'LITR1C_vr', 'TSOI', 'HR_vr', 'HR', 'T_SCALAR'"
+
+# ---------------------------------------------------------------------------
+# Fields below require the instrumented executable (clm5bgc_external_inputs.patch)
+# or are registered by stock CLM with default='inactive' and must be requested.
+# ---------------------------------------------------------------------------
+
+# The two aggregate external-input arrays, split by code path (ADR 0003).
+# Never sum these together: the transported path enters the implicit vertical
+# transport solve in the same timestep, the direct path never does.
+FIELDS_EXT_TRANSP="'LITR1C_EXT_TRANSP_vr', 'LITR2C_EXT_TRANSP_vr', 'LITR3C_EXT_TRANSP_vr',
+              'CWDC_EXT_TRANSP_vr', 'SOIL1C_EXT_TRANSP_vr', 'SOIL2C_EXT_TRANSP_vr',
+              'SOIL3C_EXT_TRANSP_vr',
+              'LITR1N_EXT_TRANSP_vr', 'LITR2N_EXT_TRANSP_vr', 'LITR3N_EXT_TRANSP_vr',
+              'CWDN_EXT_TRANSP_vr', 'SOIL1N_EXT_TRANSP_vr', 'SOIL2N_EXT_TRANSP_vr',
+              'SOIL3N_EXT_TRANSP_vr'"
+FIELDS_EXT_DIRECT="'LITR1C_EXT_DIRECT_vr', 'LITR2C_EXT_DIRECT_vr', 'LITR3C_EXT_DIRECT_vr',
+              'CWDC_EXT_DIRECT_vr', 'SOIL1C_EXT_DIRECT_vr', 'SOIL2C_EXT_DIRECT_vr',
+              'SOIL3C_EXT_DIRECT_vr',
+              'LITR1N_EXT_DIRECT_vr', 'LITR2N_EXT_DIRECT_vr', 'LITR3N_EXT_DIRECT_vr',
+              'CWDN_EXT_DIRECT_vr', 'SOIL1N_EXT_DIRECT_vr', 'SOIL2N_EXT_DIRECT_vr',
+              'SOIL3N_EXT_DIRECT_vr'"
+FIELDS_EXT_SMINN="'SMINN_EXT_INPUT_vr'"
+
+# Registered by stock CLM but default='inactive'. SOILPSI is the quantity that
+# drives W_SCALAR: MPa, liquid water only, clamped to [-15, 0], on levgrnd. It
+# is NOT the same variable as SMP (mm, ice-blind). See CONTEXT.md.
+FIELDS_INACTIVE_STATE="'SOILPSI', 'FPI_vr', 'NDEP_PROF', 'NFIXATION_PROF',
+              'SOM_ADV_COEF', 'SOM_DIFFUS_COEF'"
+
+# Per-transition cascade fluxes for the CENTURY cascade in this configuration:
+# LITR1->SOIL1, LITR2->SOIL1, LITR3->SOIL2, SOIL1->SOIL2, SOIL1->SOIL3,
+# SOIL2->SOIL1, SOIL2->SOIL3, SOIL3->SOIL1, CWD->LITR2, CWD->LITR3. A donor with
+# two pathways gets the receiver's short name appended to its HR field, which is
+# why SOIL1 and SOIL2 have two each and CWD, being coarse woody debris, has none.
+FIELDS_CASCADE_HR="'LITR1_HR_vr', 'LITR2_HR_vr', 'LITR3_HR_vr',
+              'SOIL1_HR_S2_vr', 'SOIL1_HR_S3_vr',
+              'SOIL2_HR_S1_vr', 'SOIL2_HR_S3_vr', 'SOIL3_HR_vr'"
+FIELDS_CASCADE_C="'LITR1C_TO_SOIL1C_vr', 'LITR2C_TO_SOIL1C_vr', 'LITR3C_TO_SOIL2C_vr',
+              'SOIL1C_TO_SOIL2C_vr', 'SOIL1C_TO_SOIL3C_vr', 'SOIL2C_TO_SOIL1C_vr',
+              'SOIL2C_TO_SOIL3C_vr', 'SOIL3C_TO_SOIL1C_vr',
+              'CWDC_TO_LITR2C_vr', 'CWDC_TO_LITR3C_vr'"
+FIELDS_CASCADE_N="'LITR1N_TO_SOIL1N_vr', 'LITR2N_TO_SOIL1N_vr', 'LITR3N_TO_SOIL2N_vr',
+              'SOIL1N_TO_SOIL2N_vr', 'SOIL1N_TO_SOIL3N_vr', 'SOIL2N_TO_SOIL1N_vr',
+              'SOIL2N_TO_SOIL3N_vr', 'SOIL3N_TO_SOIL1N_vr',
+              'CWDN_TO_LITR2N_vr', 'CWDN_TO_LITR3N_vr'"
+
+# Per-transition mineralization/immobilization. The name carries the receiver
+# pool and the donor's short name, and CWD transitions have none.
+FIELDS_CASCADE_SMINN="'SMINN_TO_SOIL1N_L1_vr', 'SMINN_TO_SOIL1N_L2_vr',
+              'SMINN_TO_SOIL2N_L3_vr', 'SMINN_TO_SOIL2N_S1_vr',
+              'SMINN_TO_SOIL3N_S1_vr', 'SMINN_TO_SOIL1N_S2_vr',
+              'SMINN_TO_SOIL3N_S2_vr', 'SMINN_TO_SOIL1N_S3_vr'"
+
+# Transport tendency. CLM builds these names into a character(24), so
+# '<POOL>C_TNDNCY_VERT_TRANSPORT' is truncated to 24 characters before it
+# reaches the master field list; the truncated form is what must be requested.
+# CWD is excluded from transport diagnostics in stock CLM.
+FIELDS_TRANSPORT_TENDENCY="'LITR1C_TNDNCY_VERT_TRANS', 'LITR2C_TNDNCY_VERT_TRANS',
+              'LITR3C_TNDNCY_VERT_TRANS', 'SOIL1C_TNDNCY_VERT_TRANS',
+              'SOIL2C_TNDNCY_VERT_TRANS', 'SOIL3C_TNDNCY_VERT_TRANS',
+              'LITR1N_TNDNCY_VERT_TRANS', 'LITR2N_TNDNCY_VERT_TRANS',
+              'LITR3N_TNDNCY_VERT_TRANS', 'SOIL1N_TNDNCY_VERT_TRANS',
+              'SOIL2N_TNDNCY_VERT_TRANS', 'SOIL3N_TNDNCY_VERT_TRANS'"
+
+# Leaching and fire loss. Fire loss is vertically resolved only for the litter
+# and CWD pools, which is where CLM applies it.
+FIELDS_LEACH_FIRE="'M_LITR1C_TO_LEACHING', 'M_LITR2C_TO_LEACHING', 'M_LITR3C_TO_LEACHING',
+              'M_SOIL1C_TO_LEACHING', 'M_SOIL2C_TO_LEACHING', 'M_SOIL3C_TO_LEACHING',
+              'M_LITR1C_TO_FIRE_vr', 'M_LITR2C_TO_FIRE_vr', 'M_LITR3C_TO_FIRE_vr',
+              'M_CWDC_TO_FIRE_vr',
+              'M_LITR1N_TO_FIRE_vr', 'M_LITR2N_TO_FIRE_vr', 'M_LITR3N_TO_FIRE_vr',
+              'M_CWDN_TO_FIRE_vr'"
+
+FIELDS_INSTRUMENTED_TSTEP="$FIELDS_STOCK_TSTEP,
+              $FIELDS_EXT_TRANSP,
+              $FIELDS_EXT_DIRECT,
+              $FIELDS_EXT_SMINN,
+              $FIELDS_INACTIVE_STATE,
+              $FIELDS_CASCADE_HR,
+              $FIELDS_CASCADE_C,
+              $FIELDS_CASCADE_N,
+              $FIELDS_CASCADE_SMINN,
+              $FIELDS_TRANSPORT_TENDENCY,
+              $FIELDS_LEACH_FIRE"
