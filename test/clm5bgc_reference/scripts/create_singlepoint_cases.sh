@@ -25,7 +25,18 @@
 # values ('general' and 'use_finidat_areas'). So a PTS_MODE case cannot be
 # started from the global spun-up state at all here -- see README §5.
 #
-# The cases are therefore run COLD and used for the forcing comparison only,
+# A second, independent blocker: with the reference compset's ACTIVE river
+# (MOSART) and glacier (CISM) components, a PTS_MODE run aborts in the coupler
+# because those components stay on the full 13824-cell grid while the land is
+# one cell:
+#
+#   MCT::m_SparseMatrixPlus:: FATAL -- length of vector y different from row
+#   count of sMat. Length of y = 1  Number of rows in sMat = 13824
+#
+# The cases therefore use a STUB river and glacier (SROF, SGLC), which is a
+# different compset from the one the spinup and the global reference ran.
+#
+# The cases are consequently run COLD and used for the FORCING comparison only,
 # which is the part of the equivalence question that actually depends on
 # single-point mode: DATM interpolates GSWP3 to a single target point rather
 # than to the whole grid, and the atmospheric forcing does not depend on the
@@ -60,12 +71,13 @@ for site in $site_names; do
 import json
 s = json.load(open('$SITES_JSON'))['sites']['$site']
 print(s['lat'], s['lon_east'])")
-  CASENAME=CLM5BGCREF_pts_$site
+  CASENAME=CLM5BGCREF_ptsstub_$site
   CASE=$CLM5REF_ROOT/cases/$CASENAME
   if [ -e "$CASE" ]; then echo "case exists, skipping: $CASE"; continue; fi
 
   echo "=== $site  lat=$LAT lon=$LON"
-  $CESMROOT/cime/scripts/create_newcase --case "$CASE" --compset I1850Clm50BgcCrop \
+  $CESMROOT/cime/scripts/create_newcase --case "$CASE" \
+    --compset 1850_DATM%GSWP3v1_CLM50%BGC-CROP_SICE_SOCN_SROF_SGLC_SWAV \
     --res f19_g17 --mach "$MACH" --compiler "$COMPILER" --mpilib "$MPILIB" \
     --project none --run-unsupported
   cd "$CASE"
@@ -80,6 +92,7 @@ print(s['lat'], s['lon_east'])")
   ./xmlchange RUN_STARTDATE=$BGC_REFDATE
   ./xmlchange STOP_OPTION=ndays,STOP_N=$DAYS
   ./xmlchange REST_OPTION=ndays,REST_N=1
+  ./xmlchange CLM_FORCE_COLDSTART=on
 
   cat > user_nl_clm <<NL
 !------------------------------------------------------------------------

@@ -36,7 +36,8 @@ FIELDS_RATE_MODIFIERS="'T_SCALAR', 'W_SCALAR', 'O_SCALAR'"
 FIELDS_HR="'HR_vr', 'HR', 'SOILC_vr', 'SOILN_vr'"
 FIELDS_NFLUX="'POTENTIAL_IMMOB', 'ACTUAL_IMMOB', 'GROSS_NMIN', 'NET_NMIN',
               'F_NIT', 'F_DENIT', 'PLANT_NDEMAND', 'SMINN_TO_PLANT',
-              'SUPPLEMENT_TO_SMINN', 'NDEP_TO_SMINN', 'FFIX_TO_SMINN'"
+              'SUPPLEMENT_TO_SMINN', 'NDEP_TO_SMINN', 'FFIX_TO_SMINN',
+              'FERT_TO_SMINN', 'SOYFIXN_TO_SMINN'"
 
 # --- Column totals, for closing the aggregates against published sums -------
 FIELDS_TOTALS="'TOTSOMC', 'TOTSOMN', 'TOTLITC', 'TOTLITN', 'CWDC', 'CWDN',
