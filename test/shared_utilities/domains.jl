@@ -649,3 +649,118 @@ end
     @test d.xlim == FT.((-90.5, 89.5))
     @test d.ylim == FT.((-180.5, 179.5))
 end
+
+@testset "Explicit layer interfaces" begin
+    for FT in (Float32, Float64)
+        # CLM's '20SL_8.5m' layer thicknesses: piecewise linear in dz.
+        dz_clm = FT.([
+            fill(0.02, 4)
+            fill(0.04, 9)
+            fill(0.10, 7)
+        ])
+        z_interfaces = FT.(reverse(-cumsum([FT(0); dz_clm])))
+        zlim = (z_interfaces[1], z_interfaces[end])
+        nelements = length(dz_clm)
+
+        column = Column(;
+            zlim = zlim,
+            nelements = nelements,
+            z_interfaces = z_interfaces,
+        )
+        @test column.z_interfaces == z_interfaces
+        @test column.dz_tuple === nothing
+        @test column.nelements == (nelements,)
+
+        z_centers = Array(parent(coordinates(column).subsurface.z))[:]
+        expected_centers =
+            FT.((z_interfaces[1:(end - 1)] .+ z_interfaces[2:end]) ./ 2)
+        @test z_centers ≈ expected_centers rtol = eps(FT)
+
+        z_faces = Array(
+            parent(
+                ClimaCore.Fields.coordinate_field(
+                    column.space.subsurface_face,
+                ).z,
+            ),
+        )[:]
+        @test z_faces ≈ z_interfaces rtol = eps(FT)
+        @test diff(z_faces) ≈ diff(z_interfaces) rtol = eps(FT)
+
+        # The uniform path is unchanged and still reachable without the keyword.
+        uniform = Column(; zlim = FT.((-1.0, 0.0)), nelements = 10)
+        @test uniform.z_interfaces === nothing
+        @test uniform.dz_tuple === nothing
+
+        # An explicit uniform set of interfaces reproduces the uniform path.
+        explicit_uniform = Column(;
+            zlim = FT.((-1.0, 0.0)),
+            nelements = 10,
+            z_interfaces = collect(FT, range(FT(-1.0), FT(0.0); length = 11)),
+        )
+        @test Array(parent(coordinates(explicit_uniform).subsurface.z)) ≈
+              Array(parent(coordinates(uniform).subsurface.z))
+
+        # Invalid input is rejected with a clear error.
+        @test_throws "monotonically increasing" Column(;
+            zlim = FT.((-1.0, 0.0)),
+            nelements = 3,
+            z_interfaces = FT.([-1.0, -0.5, -0.75, 0.0]),
+        )
+        @test_throws "monotonically increasing" Column(;
+            zlim = FT.((-1.0, 0.0)),
+            nelements = 3,
+            z_interfaces = FT.([-1.0, -0.5, -0.5, 0.0]),
+        )
+        @test_throws "nelements + 1" Column(;
+            zlim = FT.((-1.0, 0.0)),
+            nelements = 4,
+            z_interfaces = FT.([-1.0, -0.5, -0.25, 0.0]),
+        )
+        @test_throws "must equal zlim" Column(;
+            zlim = FT.((-1.0, 0.0)),
+            nelements = 3,
+            z_interfaces = FT.([-0.9, -0.5, -0.25, 0.0]),
+        )
+        @test_throws "must equal zlim" Column(;
+            zlim = FT.((-1.0, 0.0)),
+            nelements = 3,
+            z_interfaces = FT.([-1.0, -0.5, -0.25, -0.1]),
+        )
+        @test_throws "not both" Column(;
+            zlim = FT.((-1.0, 0.0)),
+            nelements = 3,
+            dz_tuple = FT.((0.5, 0.1)),
+            z_interfaces = FT.([-1.0, -0.5, -0.25, 0.0]),
+        )
+
+        # The box domain is extended consistently, which is also the path a
+        # Column at a given longlat takes.
+        box = HybridBox(;
+            xlim = FT.((0.0, 1.0)),
+            ylim = FT.((0.0, 1.0)),
+            zlim = zlim,
+            nelements = (2, 2, nelements),
+            z_interfaces = z_interfaces,
+        )
+        @test box.z_interfaces == z_interfaces
+        box_faces = Array(
+            parent(
+                ClimaCore.Fields.coordinate_field(box.space.subsurface_face).z,
+            ),
+        )[
+            :,
+            1,
+            1,
+            1,
+            1,
+        ]
+        @test box_faces ≈ z_interfaces rtol = eps(FT)
+        @test_throws "monotonically increasing" HybridBox(;
+            xlim = FT.((0.0, 1.0)),
+            ylim = FT.((0.0, 1.0)),
+            zlim = FT.((-1.0, 0.0)),
+            nelements = (2, 2, 3),
+            z_interfaces = FT.([-1.0, -0.5, -0.75, 0.0]),
+        )
+    end
+end

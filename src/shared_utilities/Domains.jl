@@ -53,6 +53,81 @@ function coordinates(domain::AbstractDomain)
 end
 
 """
+    vertical_mesh(vertdomain, FT, zlim, nelems, dz_tuple, z_interfaces)
+
+Build the vertical `ClimaCore.Meshes.IntervalMesh` shared by all domains with
+a subsurface, selecting between the three construction paths:
+
+- uniform spacing, when neither `dz_tuple` nor `z_interfaces` is supplied,
+- `GeneralizedExponentialStretching` towards the target `(dz_bottom, dz_top)`
+  of `dz_tuple`,
+- the explicit layer interfaces of `z_interfaces`, used verbatim.
+
+`z_interfaces` must be monotonically increasing, of length `nelems + 1`, and
+have endpoints equal to the limits of `vertdomain`. Supplying both `dz_tuple`
+and `z_interfaces` is an error, since they specify the same thing two ways.
+"""
+function vertical_mesh(
+    vertdomain,
+    ::Type{FT},
+    zlim::Tuple{FT, FT},
+    nelems::Int,
+    dz_tuple::Union{Tuple{FT, FT}, Nothing},
+    z_interfaces::Union{AbstractVector, Nothing},
+) where {FT}
+    if !isnothing(dz_tuple) && !isnothing(z_interfaces)
+        error(
+            "Specify the vertical grid with either `dz_tuple` or `z_interfaces`, not both.",
+        )
+    end
+    if !isnothing(z_interfaces)
+        return ClimaCore.Meshes.IntervalMesh(
+            vertdomain,
+            validated_interfaces(FT, nelems, zlim, z_interfaces),
+        )
+    elseif isnothing(dz_tuple)
+        return ClimaCore.Meshes.IntervalMesh(vertdomain; nelems = nelems)
+    else
+        return ClimaCore.Meshes.IntervalMesh(
+            vertdomain,
+            ClimaCore.Meshes.GeneralizedExponentialStretching{FT}(
+                dz_tuple[1],
+                dz_tuple[2],
+            );
+            nelems = nelems,
+            reverse_mode = true,
+        )
+    end
+end
+
+"""
+    validated_interfaces(FT, nelems, zlim, z_interfaces)
+
+Check `z_interfaces` against `nelems` and `zlim` and return the corresponding
+vector of `ClimaCore.Geometry.ZPoint{FT}` faces. The values are converted to
+`FT` and otherwise used exactly as supplied, so layer thicknesses and centre
+depths follow the prescribed geometry rather than any formula.
+"""
+function validated_interfaces(
+    ::Type{FT},
+    nelems::Int,
+    zlim::Tuple{FT, FT},
+    z_interfaces::AbstractVector,
+) where {FT}
+    faces = FT.(collect(z_interfaces))
+    length(faces) == nelems + 1 || error(
+        "z_interfaces must have length nelements + 1 = $(nelems + 1), got $(length(faces)).",
+    )
+    all(diff(faces) .> 0) || error(
+        "z_interfaces must be monotonically increasing with no repeated values.",
+    )
+    (faces[1] == zlim[1] && faces[end] == zlim[2]) || error(
+        "The first and last of z_interfaces must equal zlim = $zlim, got ($(faces[1]), $(faces[end])).",
+    )
+    return ClimaCore.Geometry.ZPoint{FT}.(faces)
+end
+
+"""
     Point{FT} <: AbstractDomain{FT}
 
 A domain for single column surface variables.
@@ -141,6 +216,8 @@ struct Column{FT, NT1 <: NamedTuple, NT2 <: NamedTuple} <: AbstractDomain{FT}
     nelements::Tuple{Int}
     "Tuple for mesh stretching specifying *target* (dz_bottom, dz_top) (m). If nothing, no stretching is applied."
     dz_tuple::Union{Tuple{FT, FT}, Nothing}
+    "Explicit layer interfaces (m), increasing, spanning `zlim`. If nothing, the mesh was generated from a formula."
+    z_interfaces::Union{Vector{FT}, Nothing}
     "Boundary face identifiers"
     boundary_names::Tuple{Symbol, Symbol}
     "A NamedTuple of associated ClimaCore spaces: in this case, the surface space and subsurface center space"
@@ -155,7 +232,8 @@ end
         nelements::Int,
         device = ClimaComms.device(),
         longlat::Union{Tuple{FT, FT}, Nothing} = nothing,
-        dz_tuple::Union{Tuple{FT, FT}, Nothing} = nothing)
+        dz_tuple::Union{Tuple{FT, FT}, Nothing} = nothing,
+        z_interfaces::Union{AbstractVector, Nothing} = nothing)
 
 Outer constructor for the 1D `Column` domain.
 
@@ -166,6 +244,13 @@ The default is uniform spacing. Please note that in order to use this feature, C
 requires that the elements of zlim be <=0. Additionally, the dz_tuple you supply may not
 be compatible with the domain boundaries in some cases, in which case you may need to choose
 different values.
+
+A grid defined elsewhere — CLM's layer geometry, for example, which is
+piecewise linear in layer thickness and so expressible by neither of the above —
+is supplied through `z_interfaces` instead: a monotonically increasing vector of
+`nelements + 1` face positions in meters whose endpoints are `zlim`. The layer
+thicknesses and centre depths then follow those interfaces exactly. `dz_tuple`
+and `z_interfaces` are mutually exclusive.
 
 The `boundary_names` field values are used to label the boundary faces
 at the top and bottom of the domain.
@@ -186,6 +271,7 @@ function Column(;
     device = ClimaComms.device(),
     longlat::Union{Tuple{FT, FT}, Nothing} = nothing,
     dz_tuple::Union{Tuple{FT, FT}, Nothing} = nothing,
+    z_interfaces::Union{AbstractVector, Nothing} = nothing,
 ) where {FT}
     @assert zlim[1] < zlim[2]
     boundary_names = (:bottom, :top)
@@ -196,20 +282,11 @@ function Column(;
             ClimaCore.Geometry.ZPoint{FT}(zlim[2]);
             boundary_names = boundary_names,
         )
-        if isnothing(dz_tuple)
-            mesh = ClimaCore.Meshes.IntervalMesh(column; nelems = nelements)
-        else
+        if !isnothing(dz_tuple)
             @assert zlim[2] <= 0
-            mesh = ClimaCore.Meshes.IntervalMesh(
-                column,
-                ClimaCore.Meshes.GeneralizedExponentialStretching{FT}(
-                    dz_tuple[1],
-                    dz_tuple[2],
-                );
-                nelems = nelements,
-                reverse_mode = true,
-            )
         end
+        mesh =
+            vertical_mesh(column, FT, zlim, nelements, dz_tuple, z_interfaces)
         subsurface_space =
             ClimaCore.Spaces.CenterFiniteDifferenceSpace(device, mesh)
     else
@@ -222,6 +299,7 @@ function Column(;
             longlat = longlat,
             nelements = (1, 1, nelements),
             dz_tuple = dz_tuple,
+            z_interfaces = z_interfaces,
         )
         # Extract a column from the 3D space
         colidx = ClimaCore.Grids.ColumnIndex((1, 1), 1)
@@ -241,6 +319,7 @@ function Column(;
         zlim,
         (nelements,),
         dz_tuple,
+        isnothing(z_interfaces) ? nothing : FT.(collect(z_interfaces)),
         boundary_names,
         space,
         fields,
@@ -429,6 +508,8 @@ struct HybridBox{FT, NT1 <: NamedTuple, NT2 <: NamedTuple} <: AbstractDomain{FT}
     longlat::Union{Nothing, Tuple{FT, FT}}
     "Tuple for mesh stretching specifying *target* (dz_bottom, dz_top) (m). If nothing, no stretching is applied."
     dz_tuple::Union{Tuple{FT, FT}, Nothing}
+    "Explicit layer interfaces (m), increasing, spanning `zlim`. If nothing, the vertical mesh was generated from a formula."
+    z_interfaces::Union{Vector{FT}, Nothing}
     "Number of elements to discretize interval, (nx, ny,nz)"
     nelements::Tuple{Int, Int, Int}
     " Polynomial order for the horizontal directions"
@@ -450,6 +531,7 @@ end
     npolynomial::Int = 0,
     device = ClimaComms.device(),
     dz_tuple::Union{Tuple{FT, FT}, Nothing} = nothing,
+    z_interfaces::Union{AbstractVector, Nothing} = nothing,
     longlat = nothing,
     periodic::Tuple{Bool, Bool} = (true, true))
 
@@ -479,6 +561,10 @@ uniform spacing. Please note that in order to use this feature, ClimaCore requir
 the elements of zlim be <=0. Additionally, the dz_tuple you supply may not be compatible
 with the domain boundaries in some cases, in which case you may need to choose
 different values.
+
+Alternatively, `z_interfaces` prescribes the vertical faces directly: a
+monotonically increasing vector of `nelements[3] + 1` positions in meters whose
+endpoints are `zlim`. `dz_tuple` and `z_interfaces` are mutually exclusive.
 """
 function HybridBox(;
     xlim::Tuple{FT, FT},
@@ -488,6 +574,7 @@ function HybridBox(;
     npolynomial::Int = 0,
     device = ClimaComms.device(),
     dz_tuple::Union{Tuple{FT, FT}, Nothing} = nothing,
+    z_interfaces::Union{AbstractVector, Nothing} = nothing,
     longlat = nothing,
     periodic::Tuple{Bool, Bool} = isnothing(longlat) ? (true, true) :
                                   (false, false),
@@ -503,21 +590,17 @@ function HybridBox(;
         ClimaCore.Geometry.ZPoint(zlim[2]);
         boundary_names = (:bottom, :top),
     )
-    if dz_tuple isa Nothing
-        vertmesh =
-            ClimaCore.Meshes.IntervalMesh(vertdomain; nelems = nelements[3])
-    else
+    if !isnothing(dz_tuple)
         @assert zlim[2] <= 0
-        vertmesh = ClimaCore.Meshes.IntervalMesh(
-            vertdomain,
-            ClimaCore.Meshes.GeneralizedExponentialStretching{FT}(
-                dz_tuple[1],
-                dz_tuple[2],
-            );
-            nelems = nelements[3],
-            reverse_mode = true,
-        )
     end
+    vertmesh = vertical_mesh(
+        vertdomain,
+        FT,
+        zlim,
+        nelements[3],
+        dz_tuple,
+        z_interfaces,
+    )
     vert_center_space =
         ClimaCore.Spaces.CenterFiniteDifferenceSpace(device, vertmesh)
     context = ClimaComms.context(device)
@@ -551,6 +634,7 @@ function HybridBox(;
         zlim,
         longlat,
         dz_tuple,
+        isnothing(z_interfaces) ? nothing : FT.(collect(z_interfaces)),
         nelements,
         npolynomial,
         periodic,
@@ -586,6 +670,8 @@ struct SphericalShell{FT, NT1 <: NamedTuple, NT2 <: NamedTuple} <:
     depth::FT
     "Tuple for mesh stretching specifying *target* (dz_bottom, dz_top) (m). If nothing, no stretching is applied."
     dz_tuple::Union{Tuple{FT, FT}, Nothing}
+    "Explicit radial layer interfaces (m), increasing, spanning `(-depth, 0)`. If nothing, the radial mesh was generated from a formula."
+    z_interfaces::Union{Vector{FT}, Nothing}
     "The number of elements to be used in the non-radial and radial directions"
     nelements::Tuple{Int, Int}
     "The polynomial order to be used in the non-radial directions"
@@ -603,6 +689,7 @@ end
         nelements::Tuple{Int, Int},
         npolynomial::Int,
         dz_tuple::Union{Tuple{FT, FT}, Nothing} = nothing,
+        z_interfaces::Union{AbstractVector, Nothing} = nothing,
         context = ClimaComms.context(),
     ) where {FT}
 Outer constructor for the `SphericalShell` domain, using keyword arguments.
@@ -614,6 +701,10 @@ target dz_bottom and dz_top should be passed via keyword argument. The default i
 uniform spacing. Please note that the dz_tuple you supply may not be compatible
 with the depth/nelements chosen, in which case you may need to choose
 different values.
+
+Alternatively, `z_interfaces` prescribes the radial faces directly: a
+monotonically increasing vector of `nelements[2] + 1` positions in meters
+spanning `(-depth, 0)`. `dz_tuple` and `z_interfaces` are mutually exclusive.
 """
 function SphericalShell(;
     radius::FT,
@@ -621,29 +712,25 @@ function SphericalShell(;
     nelements::Tuple{Int, Int},
     npolynomial::Int = 0,
     dz_tuple::Union{Tuple{FT, FT}, Nothing} = nothing,
+    z_interfaces::Union{AbstractVector, Nothing} = nothing,
     context = ClimaComms.context(),
 ) where {FT}
     @assert 0 < radius
     @assert 0 < depth
+    zlim = (FT(-depth), FT(0))
     vertdomain = ClimaCore.Domains.IntervalDomain(
-        ClimaCore.Geometry.ZPoint(FT(-depth)),
-        ClimaCore.Geometry.ZPoint(FT(0));
+        ClimaCore.Geometry.ZPoint(zlim[1]),
+        ClimaCore.Geometry.ZPoint(zlim[2]);
         boundary_names = (:bottom, :top),
     )
-    if dz_tuple isa Nothing
-        vertmesh =
-            ClimaCore.Meshes.IntervalMesh(vertdomain; nelems = nelements[2])
-    else
-        vertmesh = ClimaCore.Meshes.IntervalMesh(
-            vertdomain,
-            ClimaCore.Meshes.GeneralizedExponentialStretching{FT}(
-                dz_tuple[1],
-                dz_tuple[2],
-            );
-            nelems = nelements[2],
-            reverse_mode = true,
-        )
-    end
+    vertmesh = vertical_mesh(
+        vertdomain,
+        FT,
+        zlim,
+        nelements[2],
+        dz_tuple,
+        z_interfaces,
+    )
     device = ClimaComms.device(context)
     vert_center_space =
         ClimaCore.Spaces.CenterFiniteDifferenceSpace(device, vertmesh)
@@ -678,6 +765,7 @@ function SphericalShell(;
         radius,
         depth,
         dz_tuple,
+        isnothing(z_interfaces) ? nothing : FT.(collect(z_interfaces)),
         nelements,
         npolynomial,
         space,
