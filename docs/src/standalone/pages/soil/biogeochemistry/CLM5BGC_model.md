@@ -165,6 +165,57 @@ the small end for reasons that have nothing to do with the cascade. The
 truncated carbon is tracked in the prognostic variable `c_truncation` so that
 mass can still be closed.
 
+## Vertical transport
+
+Soil organic matter mixes between layers by bioturbation, and where the active
+layer permits, by cryoturbation. Transport is **pure diffusion**: the
+reference's advective flux parameter `som_adv_flux` is zero.
+
+Three regimes select the layer diffusivity, using the larger of this year's and
+the previous year's maximum thaw depth:
+
+| Condition | Diffusivity |
+|---|---|
+| Active layer ≤ 2 m and > 0 | Cryoturbation, 5 cm² yr⁻¹, constant through the active layer then linear to zero at 3 m |
+| Active layer > 2 m | Bioturbation, 1 cm² yr⁻¹, constant |
+| Never thaws | No mixing |
+
+Layers below bedrock do not mix, and every value is floored at 1e-30. The floor
+is not cosmetic: it is what keeps the harmonic mean well defined everywhere
+rather than falling through to an arithmetic fallback.
+
+Interface diffusivity is a **distance-weighted harmonic mean**, not an
+arithmetic one — the weight on each neighbour's reciprocal diffusivity is the
+fraction of the internode distance lying inside that layer. An arithmetic mean
+would let a highly diffusive layer dominate an interface it only touches.
+
+Boundaries are zero-flux at both ends, imposed by the two ghost rows of CLM's
+`0:nlevdecomp+1` system, so mass is conserved to roundoff in the absence of
+sources. Coarse woody debris is **not** transported: the reference adds its
+source term and leaves it in place.
+
+The reference has a quirk at the bottom: from `nbedrock + 1` downward it sets
+the coefficient below a layer equal to the one above it rather than computing
+it. That is an override of interior row coefficients rather than a boundary
+condition, and it is reproduced explicitly.
+
+### One discretization, two solves
+
+`layer_diffusivity` and `interface_coefficients` are the discretization, and
+both temporal modes use them. The replicating mode assembles CLM's tridiagonal
+from them and solves it directly at CLM's timestep. The continuous mode takes
+the same interface diffusivities as a face-valued field and hands
+`DivergenceF2C(D ⋅ GradientC2F(C))` with zero-flux ends to ClimaLand's
+timestepper, with a `TridiagonalMatrixRow` Jacobian, so transport is solved
+implicitly rather than carried as a stiff explicit term.
+
+The tridiagonal solve is hand-rolled because the bottom-boundary quirk and the
+ghost rows are not boundary conditions and no boundary-condition API expresses
+them. That the two solves are the same operator is *measured*, not asserted: a
+test compares one step of each and finds them equal to **5.5e-14** relative.
+Transport is separately verified against the analytic decay `exp(-D k² t)` of
+cosine modes on a uniform grid, independently of any reference output.
+
 ## Prescribed drivers
 
 The set of prescribed drivers defines where the translation's boundary sits, so

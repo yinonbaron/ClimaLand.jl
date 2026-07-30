@@ -4,6 +4,8 @@ import ClimaComms
 import ClimaCore
 import ForwardDiff
 import StaticArrays
+import ClimaTimeSteppers as CTS
+import ClimaCore.MatrixFields
 ClimaComms.@import_required_backends
 using ClimaLand.Soil.Biogeochemistry
 using ClimaLand: AbstractTemporalMode, ContinuousRate, LegacyDaily
@@ -575,4 +577,326 @@ end
     # pinned, because the value moves with the driver profile.
     @test mode_difference > 1e-8
     @test mode_difference < 1e-6
+end
+
+"""
+A uniform column of `n` layers of thickness `dz`, for tests that need an
+analytic diffusion solution rather than CLM's stretched geometry.
+"""
+function uniform_transport_model(
+    ::Type{FT};
+    n = 40,
+    dz = FT(0.05),
+    temporal_mode = LegacyDaily(),
+    drivers = nothing,
+) where {FT}
+    thicknesses = fill(dz, n)
+    domain = CLM5BGC.clm5bgc_column(FT; layer_thicknesses = thicknesses)
+    used_drivers =
+        isnothing(drivers) ?
+        CLM5BGC.PrescribedDrivers(;
+            soil_temperature = (z, t) -> FT(273.15),
+            soil_matric_potential = (z, t) -> FT(-15),
+            active_layer_thickness = t -> FT(100),
+            previous_year_maximum_active_layer_thickness = t -> FT(100),
+        ) : drivers
+    return CLM5BGC.CLM5BGCSoilModel{FT}(;
+        domain = domain,
+        drivers = used_drivers,
+        temporal_mode = temporal_mode,
+    )
+end
+
+@testset "CLM5BGC transport discretization" begin
+    for FT in (Float32, Float64)
+        parameters = CLM5BGC.CLM5BGCSoilModelParameters{FT}()
+        thicknesses = clm_20sl_layer_thicknesses(FT)
+        geometry = CLM5BGC.layer_geometry(thicknesses)
+
+        # CLM's own geometry relations.
+        @test length(geometry) == 20
+        @test geometry.node_depth[1] ≈ thicknesses[1] / 2
+        @test CLM5BGC.zisoi(geometry, 20) ≈ FT(8.6)
+        @test geometry.node_spacing[1] ≈ geometry.node_depth[1]
+        @test geometry.node_spacing[5] ≈
+              geometry.node_depth[5] - geometry.node_depth[4]
+
+        # Transport is pure diffusion: the advective parameter is zero.
+        @test parameters.advective_flux == zero(FT)
+
+        # A thawed column mixes by bioturbation at a constant rate; a column
+        # that never thaws does not mix at all, down to the floor.
+        deep = CLM5BGC.layer_diffusivity(parameters, geometry, FT(100), FT(100))
+        @test all(deep .≈ parameters.bioturbation_diffusivity)
+        frozen = CLM5BGC.layer_diffusivity(parameters, geometry, FT(0), FT(0))
+        @test all(frozen .== parameters.diffusivity_floor)
+        # The floor is applied rather than leaving a bare zero, which is what
+        # keeps the harmonic mean well defined.
+        @test parameters.diffusivity_floor > zero(FT)
+
+        # Cryoturbation: constant through the active layer, then linear to
+        # zero, and driven by the larger of this year's and last year's thaw.
+        shallow =
+            CLM5BGC.layer_diffusivity(parameters, geometry, FT(0.5), FT(0))
+        @test shallow[1] ≈ parameters.cryoturbation_diffusivity
+        @test shallow[end] < shallow[1]
+        @test issorted(shallow; rev = true)
+        # Cryoturbation mixes five times faster than bioturbation.
+        @test parameters.cryoturbation_diffusivity ≈
+              5 * parameters.bioturbation_diffusivity
+        # Last year's deeper thaw wins.
+        @test CLM5BGC.layer_diffusivity(parameters, geometry, FT(0), FT(0.5)) ==
+              shallow
+        # Above the cryoturbation threshold, the column bioturbates instead.
+        just_over = CLM5BGC.layer_diffusivity(
+            parameters,
+            geometry,
+            parameters.maximum_cryoturbation_active_layer + FT(0.1),
+            FT(0),
+        )
+        @test all(just_over .≈ parameters.bioturbation_diffusivity)
+
+        # Interface diffusivity is a distance-weighted *harmonic* mean.
+        contrast = copy(deep)
+        contrast[3] = parameters.bioturbation_diffusivity * FT(100)
+        above, below =
+            CLM5BGC.interface_coefficients(parameters, geometry, contrast)
+        weight =
+            (CLM5BGC.zisoi(geometry, 2) - geometry.node_depth[2]) /
+            geometry.node_spacing[3]
+        expected_harmonic =
+            one(FT) / ((one(FT) - weight) / contrast[3] + weight / contrast[2])
+        @test above[3] ≈ expected_harmonic / geometry.node_spacing[3]
+        arithmetic = (one(FT) - weight) * contrast[3] + weight * contrast[2]
+        # The harmonic mean is strictly below the arithmetic one whenever the
+        # neighbours differ, so the two cannot be confused.
+        @test expected_harmonic < arithmetic
+
+        # The reference's bottom-boundary quirk: from nbedrock+1 down, the
+        # coefficient below a layer is set equal to the one above it.
+        shallow_bedrock =
+            CLM5BGC.layer_geometry(thicknesses; bedrock_layer = 12)
+        rock_above, rock_below = CLM5BGC.interface_coefficients(
+            parameters,
+            shallow_bedrock,
+            CLM5BGC.layer_diffusivity(
+                parameters,
+                shallow_bedrock,
+                FT(100),
+                FT(100),
+            ),
+        )
+        for j in 13:21
+            @test rock_below[j] == rock_above[j]
+        end
+        # Above bedrock the two are genuinely different.
+        @test rock_below[8] != rock_above[8]
+
+        @test_throws "bedrock_layer" CLM5BGC.layer_geometry(
+            thicknesses;
+            bedrock_layer = 0,
+        )
+    end
+end
+
+@testset "CLM5BGC transport conserves mass" begin
+    for FT in (Float32, Float64)
+        model = uniform_transport_model(FT)
+        Y, p, _ = ClimaLand.initialize(model)
+        thicknesses = fill(FT(0.05), 40)
+        # A spike in the middle of the column, in a transported pool.
+        Y.clm5bgc_soil.c_soil_slow .= zero(FT)
+        column = CLM5BGC.column_matrix(Y.clm5bgc_soil.c_soil_slow)
+        column[20, 1] = one(FT)
+        Y.clm5bgc_soil.c_cwd .= FT(0.3)
+
+        stock(field) =
+            sum(vec(Array(CLM5BGC.column_matrix(field))) .* thicknesses)
+        initial = stock(Y.clm5bgc_soil.c_soil_slow)
+        initial_cwd = stock(Y.clm5bgc_soil.c_cwd)
+
+        transport! = CLM5BGC.make_transport_step(model)
+        for n in 1:200
+            transport!(Y, p, FT(1800) * (n - 1), FT(1800))
+        end
+
+        # Zero-flux boundaries, no sources: mass is conserved to roundoff.
+        @test stock(Y.clm5bgc_soil.c_soil_slow) ≈ initial rtol = 256eps(FT)
+        # The spike has spread.
+        spread = vec(Array(CLM5BGC.column_matrix(Y.clm5bgc_soil.c_soil_slow)))
+        @test count(x -> x > FT(1e-6), spread) > 1
+        @test all(x -> x >= -eps(FT), spread)
+        # Coarse woody debris is not transported.
+        @test stock(Y.clm5bgc_soil.c_cwd) ≈ initial_cwd
+        @test all(
+            Array(CLM5BGC.column_matrix(Y.clm5bgc_soil.c_cwd)) .== FT(0.3),
+        )
+    end
+end
+
+@testset "CLM5BGC transport against an analytic diffusion solution" begin
+    FT = Float64
+    # A cosine mode of pure diffusion on a uniform grid with zero-flux ends
+    # decays as exp(-D k^2 t) with k = pi m / L. Verified against the analytic
+    # solution, independently of any reference output.
+    n = 60
+    dz = FT(0.05)
+    depth = n * dz
+    model = uniform_transport_model(FT; n = n, dz = dz)
+    diffusivity = model.parameters.bioturbation_diffusivity
+
+    Y, p, _ = ClimaLand.initialize(model)
+    z_centers = vec(
+        Array(
+            CLM5BGC.column_matrix(
+                ClimaCore.Fields.coordinate_field(
+                    model.domain.space.subsurface,
+                ).z,
+            ),
+        ),
+    )
+    # Depth measured downward from the surface.
+    depths = -z_centers
+    for mode in (1, 2)
+        wavenumber = FT(pi) * mode / depth
+        initial = cos.(wavenumber .* depths)
+        column = CLM5BGC.column_matrix(Y.clm5bgc_soil.c_soil_slow)
+        column[:, 1] .= initial
+
+        # Diffusion at this rate is glacial, so integrate for long enough to
+        # decay the mode appreciably.
+        total_time = FT(0.35) / (diffusivity * wavenumber^2)
+        steps = 400
+        dt = total_time / steps
+        transport! = CLM5BGC.make_transport_step(model)
+        for step in 1:steps
+            transport!(Y, p, dt * (step - 1), dt)
+        end
+
+        analytic = exp(-diffusivity * wavenumber^2 * total_time) .* initial
+        numerical =
+            vec(Array(CLM5BGC.column_matrix(Y.clm5bgc_soil.c_soil_slow)))
+        error = maximum(abs.(numerical .- analytic)) / maximum(abs.(analytic))
+        @info "CLM5BGC analytic diffusion check" mode error
+        # Backward Euler is first order in time and the grid is uniform, so
+        # the error is dominated by the time discretization.
+        @test error < 2e-3
+    end
+end
+
+@testset "CLM5BGC transport shares one discretization" begin
+    FT = Float64
+    # The replicating mode's hand-rolled tridiagonal and the continuous mode's
+    # ClimaCore operator are two expressions of the same discretization. A
+    # single backward-Euler step of the operator must reproduce the
+    # tridiagonal solve, or the validated path is not the shipped path.
+    model = uniform_transport_model(FT; n = 30, dz = FT(0.1))
+    Y, p, _ = ClimaLand.initialize(model)
+    for pool in CLM5BGC.POOL_NAMES
+        getproperty(Y.clm5bgc_soil, Symbol(:c_, pool)) .= zero(FT)
+    end
+    column = CLM5BGC.column_matrix(Y.clm5bgc_soil.c_soil_slow)
+    column[:, 1] .= [exp(-((k - 10) / FT(4))^2) for k in 1:30]
+    reference = copy(vec(Array(column)))
+
+    ClimaLand.make_set_initial_cache(model)(p, Y, zero(FT))
+
+    # The operator's explicit tendency, one small forward step.
+    dY = similar(Y)
+    ClimaLand.make_compute_imp_tendency(model)(dY, Y, p, zero(FT))
+    dt = FT(3600)
+    operator_step =
+        reference .+
+        dt .* vec(Array(CLM5BGC.column_matrix(dY.clm5bgc_soil.c_soil_slow)))
+
+    # The tridiagonal solve, same step.
+    transport! = CLM5BGC.make_transport_step(model)
+    transport!(Y, p, zero(FT), dt)
+    tridiagonal_step =
+        vec(Array(CLM5BGC.column_matrix(Y.clm5bgc_soil.c_soil_slow)))
+
+    # Forward and backward Euler on the same operator differ at O(dt^2 L^2);
+    # with this diffusivity that is far below the profile, so agreement here
+    # is evidence that the two assemble the same spatial operator.
+    difference =
+        maximum(abs.(tridiagonal_step .- operator_step)) / maximum(reference)
+    @info "CLM5BGC operator vs tridiagonal" difference
+    @test difference < 1e-9
+    # Coarse woody debris has no implicit transport in either expression.
+    @test all(iszero, Array(parent(dY.clm5bgc_soil.c_cwd)))
+    @test all(iszero, Array(parent(dY.clm5bgc_soil.c_truncation)))
+end
+
+@testset "CLM5BGC continuous mode steps transport implicitly" begin
+    FT = Float64
+    model = uniform_transport_model(
+        FT;
+        n = 20,
+        dz = FT(0.1),
+        temporal_mode = ContinuousRate(),
+    )
+    Y, p, _ = ClimaLand.initialize(model)
+    for pool in CLM5BGC.POOL_NAMES
+        getproperty(Y.clm5bgc_soil, Symbol(:c_, pool)) .= zero(FT)
+    end
+    column = CLM5BGC.column_matrix(Y.clm5bgc_soil.c_soil_slow)
+    column[:, 1] .= [exp(-((k - 7) / FT(3))^2) for k in 1:20]
+    initial = copy(vec(Array(column)))
+
+    ClimaLand.make_set_initial_cache(model)(p, Y, zero(FT))
+
+    # Transport is stepped by the timestepper rather than carried as a stiff
+    # explicit term, so the model supplies an implicit tendency and its
+    # tridiagonal Jacobian.
+    @test model isa ClimaLand.AbstractImExModel
+    jacobian = ClimaLand.initialize_jacobian(Y)
+    ClimaLand.make_compute_jacobian(model)(jacobian, Y, p, FT(1800), zero(FT))
+    transported = MatrixFields.@name(clm5bgc_soil.c_soil_slow)
+    block = jacobian.matrix[transported, transported]
+    @test eltype(block) <: MatrixFields.TridiagonalMatrixRow
+    @test all(isfinite, vec(Array(parent(block))))
+    # Coarse woody debris is not transported, so its block stays the explicit
+    # minus-identity.
+    untransported = MatrixFields.@name(clm5bgc_soil.c_cwd)
+    @test !(
+        eltype(jacobian.matrix[untransported, untransported]) <:
+        MatrixFields.TridiagonalMatrixRow
+    )
+
+    timestepper = CTS.ARS111()
+    ode_algorithm = CTS.IMEXAlgorithm(
+        timestepper,
+        CTS.NewtonsMethod(
+            max_iters = 1,
+            update_j = CTS.UpdateEvery(CTS.NewNewtonIteration),
+        ),
+    )
+    dt = FT(86400 * 30)
+    problem = CTS.ODEProblem(
+        CTS.ClimaODEFunction(
+            T_exp! = ClimaLand.make_exp_tendency(model),
+            T_imp! = CTS.ODEFunction(
+                ClimaLand.make_compute_imp_tendency(model);
+                jac_prototype = ClimaLand.initialize_jacobian(Y),
+                Wfact = ClimaLand.make_compute_jacobian(model),
+            ),
+            dss! = ClimaLand.dss!,
+            cache_imp! = (Y, p, t) ->
+                ClimaLand.make_update_implicit_cache(model)(p, Y, t),
+        ),
+        Y,
+        (zero(FT), 20dt),
+        p,
+    )
+    integrator = CTS.init(problem, ode_algorithm; dt = dt)
+    CTS.solve!(integrator)
+
+    final =
+        vec(Array(CLM5BGC.column_matrix(integrator.u.clm5bgc_soil.c_soil_slow)))
+    @test all(isfinite, final)
+    # Twenty steps twenty times longer than CLM's would be catastrophically
+    # unstable for an explicit diffusion term; the implicit solve is stable
+    # and the peak has spread rather than blown up.
+    @test maximum(final) < maximum(initial)
+    @test all(x -> x > -1e-12, final)
 end

@@ -56,6 +56,7 @@ ClimaLand.Soil.Biogeochemistry.CORPSE.LegacyDaily
 ClimaLand.Soil.Biogeochemistry.CORPSE.ContinuousRate
 ClimaLand.Soil.Biogeochemistry.CLM5BGC.PrescribedDrivers
 ClimaLand.Soil.Biogeochemistry.CLM5BGC.CascadeTransition
+ClimaLand.Soil.Biogeochemistry.CLM5BGC.LayerGeometry
 ```
 
 ## Functions of State
@@ -134,6 +135,11 @@ ClimaLand.Soil.Biogeochemistry.CLM5BGC.pool_tendencies
 ClimaLand.Soil.Biogeochemistry.CLM5BGC.pathway_respiration
 ClimaLand.Soil.Biogeochemistry.CLM5BGC.precision_control!
 ClimaLand.Soil.Biogeochemistry.CLM5BGC.make_legacy_step
+ClimaLand.Soil.Biogeochemistry.CLM5BGC.layer_geometry
+ClimaLand.Soil.Biogeochemistry.CLM5BGC.layer_diffusivity
+ClimaLand.Soil.Biogeochemistry.CLM5BGC.interface_coefficients
+ClimaLand.Soil.Biogeochemistry.CLM5BGC.interface_diffusivity
+ClimaLand.Soil.Biogeochemistry.CLM5BGC.make_transport_step
 ```
 
 ## Extendible Functions

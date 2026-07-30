@@ -1,7 +1,10 @@
 module CLM5BGC
 
+import LinearAlgebra
 import StaticArrays
 import ClimaCore
+import ClimaCore.MatrixFields
+import ClimaCore.MatrixFields: ⋅
 
 import ..Biogeochemistry
 import ....ClimaLand
@@ -22,8 +25,13 @@ export CLM5BGCSoilModel,
     clm5bgc_column,
     decomposition_cascade,
     depth_modifier,
+    interface_coefficients,
+    interface_diffusivity,
+    layer_diffusivity,
+    layer_geometry,
     layer_interfaces,
     make_legacy_step,
+    make_transport_step,
     pathway_respiration,
     pool_tendencies,
     precision_control!,
@@ -152,6 +160,18 @@ Base.@kwdef struct CLM5BGCSoilModelParameters{FT <: AbstractFloat}
     carbon_nitrogen_litter::FT = FT(90)
     "Pool value (kg C m⁻³) below which precision control truncates to zero (`ccrit`, 1e-8 gC/m³)"
     critical_carbon::FT = FT(1e-11)
+    "Bioturbation diffusivity (m² s⁻¹), 1 cm² yr⁻¹ (`som_diffus`)"
+    bioturbation_diffusivity::FT = FT(1e-4) / (FT(86400) * FT(365))
+    "Cryoturbation diffusivity (m² s⁻¹), 5 cm² yr⁻¹ (`cryoturb_diffusion_k`)"
+    cryoturbation_diffusivity::FT = FT(5e-4) / (FT(86400) * FT(365))
+    "Active layer thickness (m) above which cryoturbation is replaced by bioturbation (`max_altdepth_cryoturbation`)"
+    maximum_cryoturbation_active_layer::FT = FT(2)
+    "Depth (m) at which the cryoturbation profile reaches zero (`max_depth_cryoturb`)"
+    maximum_cryoturbation_depth::FT = FT(3)
+    "Advective flux (m s⁻¹). Zero in the reference configuration (`som_adv_flux`), so transport is pure diffusion"
+    advective_flux::FT = FT(0)
+    "Floor applied to diffusivity so the harmonic mean never divides by zero (CLM's `epsilon`)"
+    diffusivity_floor::FT = FT(1e-30)
 end
 
 Base.broadcastable(parameters::CLM5BGCSoilModelParameters) = tuple(parameters)
@@ -285,6 +305,78 @@ function clm5bgc_column(
 end
 
 """
+    LayerGeometry{FT}
+
+CLM's vertical geometry for the decomposition column, held in CLM's own
+top-down order and CLM's own quantities: `dzsoi_decomp`, `zsoi`, `zisoi`, and
+the node spacings `dz_node`. Depths are positive downward, unlike ClimaLand's
+`z`.
+
+`bedrock_layer` is CLM's `col%nbedrock`: transport is confined to layers at or
+above it. It defaults to the whole column, i.e. no bedrock within the
+decomposition axis.
+"""
+struct LayerGeometry{FT <: AbstractFloat}
+    "Layer thicknesses (m), surface downward (`dzsoi_decomp`)"
+    thickness::Vector{FT}
+    "Node depths (m, positive down), with one ghost node below the column (`zsoi`)"
+    node_depth::Vector{FT}
+    "Interface depths (m, positive down) starting at the surface (`zisoi`, index 1 is `zisoi(0)`)"
+    interface_depth::Vector{FT}
+    "Distances between successive nodes (m), `dz_node(1) = zsoi(1)`"
+    node_spacing::Vector{FT}
+    "Deepest layer that transports (`col%nbedrock`)"
+    bedrock_layer::Int
+end
+
+"""
+    layer_geometry(thicknesses; bedrock_layer)
+
+Build [`LayerGeometry`](@ref) from CLM's layer thicknesses, forming the
+interfaces and nodes exactly as CLM does: `zisoi(j) = sum(dzsoi(1:j))` and
+`zsoi(j) = (zisoi(j-1) + zisoi(j)) / 2`.
+
+One ghost node and one ghost interface are appended below the column. They
+enter only the coefficients of the bottom ghost row, which carries zero flux,
+so their values do not affect the solution.
+"""
+function layer_geometry(
+    thicknesses::AbstractVector{FT};
+    bedrock_layer::Int = length(thicknesses),
+) where {FT}
+    n = length(thicknesses)
+    1 <= bedrock_layer <= n ||
+        error("bedrock_layer must lie between 1 and the number of layers.")
+    interface_depth = Vector{FT}(undef, n + 2)
+    interface_depth[1] = zero(FT)
+    for j in 1:n
+        interface_depth[j + 1] = interface_depth[j] + thicknesses[j]
+    end
+    interface_depth[n + 2] = interface_depth[n + 1] + thicknesses[n]
+    node_depth = Vector{FT}(undef, n + 1)
+    for j in 1:(n + 1)
+        node_depth[j] = (interface_depth[j] + interface_depth[j + 1]) / 2
+    end
+    node_spacing = Vector{FT}(undef, n + 1)
+    node_spacing[1] = node_depth[1]
+    for j in 2:(n + 1)
+        node_spacing[j] = node_depth[j] - node_depth[j - 1]
+    end
+    return LayerGeometry{FT}(
+        collect(FT, thicknesses),
+        node_depth,
+        interface_depth,
+        node_spacing,
+        bedrock_layer,
+    )
+end
+
+Base.length(geometry::LayerGeometry) = length(geometry.thickness)
+
+"Interface depth `zisoi(j)`, `j` counted from 0 at the surface."
+@inline zisoi(geometry::LayerGeometry, j::Int) = geometry.interface_depth[j + 1]
+
+"""
     CLM5BGCSoilModel{FT}(; parameters, drivers, domain, temporal_mode)
 
 CLM5's vertically resolved, CENTURY-style soil biogeochemistry. Unlike the
@@ -302,6 +394,8 @@ struct CLM5BGCSoilModel{FT, PS, D, DR, TM} <:
     parameters::PS
     "The soil domain, on CLM's layer geometry"
     domain::D
+    "CLM's vertical geometry, in CLM's own top-down order"
+    geometry::LayerGeometry{FT}
     "Prescribed drivers"
     drivers::DR
     "Temporal mode"
@@ -315,12 +409,55 @@ function CLM5BGCSoilModel{FT}(;
     drivers::PrescribedDrivers,
     domain::ClimaLand.Domains.AbstractDomain{FT},
     temporal_mode::AbstractTemporalMode = LegacyDaily(),
+    bedrock_layer::Union{Int, Nothing} = nothing,
 ) where {FT}
     haskey(domain.space, :subsurface) || error(
         "CLM5BGC pools are subsurface variables; the domain must have a subsurface space.",
     )
-    args = (parameters, domain, drivers, temporal_mode)
-    return CLM5BGCSoilModel{FT, typeof.(args)...}(args...)
+    thicknesses = domain_layer_thicknesses(domain)
+    geometry = layer_geometry(
+        thicknesses;
+        bedrock_layer = isnothing(bedrock_layer) ? length(thicknesses) :
+                        bedrock_layer,
+    )
+    args = (parameters, domain, geometry, drivers, temporal_mode)
+    return CLM5BGCSoilModel{
+        FT,
+        typeof(parameters),
+        typeof(domain),
+        typeof(drivers),
+        typeof(temporal_mode),
+    }(
+        args...,
+    )
+end
+
+"""
+    domain_layer_thicknesses(domain)
+
+Read the layer thicknesses back off a domain's face coordinates, in CLM's
+surface-downward order. ClimaLand orders subsurface fields bottom-up.
+"""
+function domain_layer_thicknesses(domain)
+    face_z = Array(
+        parent(
+            ClimaCore.Fields.coordinate_field(domain.space.subsurface_face).z,
+        ),
+    )
+    faces = vec(view(reshape(face_z, size(face_z, 1), :), :, 1))
+    return reverse(diff(faces))
+end
+
+"""
+    column_matrix(field)
+
+View a subsurface or face `Field`'s data as a `(levels, columns)` matrix,
+bottom-up in the level index. The hand-rolled transport solve works on this
+view.
+"""
+@inline function column_matrix(field)
+    data = parent(field)
+    return reshape(data, size(data, 1), :)
 end
 
 ClimaLand.name(::CLM5BGCSoilModel) = :clm5bgc_soil
@@ -351,14 +488,18 @@ ClimaLand.auxiliary_vars(::CLM5BGCSoilModel) = (
     :sand_fraction,
     :cascade_fluxes,
     :heterotrophic_respiration,
+    :transport_source,
+    :face_diffusivity,
 )
 ClimaLand.auxiliary_types(::CLM5BGCSoilModel{FT}) where {FT} = (
     ntuple(_ -> FT, 9)...,
     StaticArrays.SVector{N_POOLS + N_TRANSITIONS, FT},
     FT,
+    FT,
+    FT,
 )
 ClimaLand.auxiliary_domain_names(model::CLM5BGCSoilModel) =
-    ntuple(_ -> :subsurface, length(ClimaLand.auxiliary_vars(model)))
+    (ntuple(_ -> :subsurface, 12)..., :subsurface_face)
 
 """
     century_temperature_response(t_celsius)
@@ -800,6 +941,7 @@ function ClimaLand.make_update_aux(model::CLM5BGCSoilModel{FT}) where {FT}
         )
         @. cache.heterotrophic_respiration =
             total_respiration(cache.cascade_fluxes)
+        update_interface_diffusivity!(p, model, t)
         return nothing
     end
     return update_aux!
@@ -858,33 +1000,461 @@ function precision_control!(Y, model::CLM5BGCSoilModel{FT}) where {FT}
 end
 
 """
+    layer_diffusivity(parameters, geometry, active_layer, previous_active_layer)
+
+Per-layer diffusivity (m² s⁻¹) in CLM's top-down order, length `nlayers + 1`
+because the coefficient assembly reaches one ghost layer below the column.
+
+Three regimes, as in the reference:
+- a thawing column whose active layer is shallower than
+  `max_altdepth_cryoturbation` mixes by **cryoturbation**: constant through the
+  active layer, then linearly to zero at `max_depth_cryoturb`;
+- any other thawing column mixes by **bioturbation** at a constant rate;
+- a column that never thaws does not mix at all.
+
+The active layer used is the larger of this year's and the previous year's
+maximum thaw depth, so a column that thawed deeply last year keeps mixing.
+Layers below bedrock do not mix.
+
+Every value is floored at `diffusivity_floor`, which is what keeps the
+harmonic mean well defined everywhere rather than falling back to an
+arithmetic mean.
+"""
+function layer_diffusivity(
+    parameters::CLM5BGCSoilModelParameters{FT},
+    geometry::LayerGeometry{FT},
+    active_layer,
+    previous_active_layer,
+) where {FT}
+    n = length(geometry)
+    bedrock = geometry.bedrock_layer
+    thaw = max(FT(active_layer), FT(previous_active_layer))
+    floor_value = parameters.diffusivity_floor
+    diffusivity = Vector{FT}(undef, n + 1)
+    cryoturbating =
+        thaw > zero(FT) && thaw <= parameters.maximum_cryoturbation_active_layer
+    zero_depth = min(
+        parameters.maximum_cryoturbation_depth,
+        zisoi(geometry, bedrock + 1),
+    )
+    for j in 1:(n + 1)
+        value = if thaw <= zero(FT) || j > bedrock + 1
+            zero(FT)
+        elseif !cryoturbating
+            parameters.bioturbation_diffusivity
+        elseif zisoi(geometry, j) < thaw
+            parameters.cryoturbation_diffusivity
+        else
+            max(
+                parameters.cryoturbation_diffusivity * (
+                    one(FT) - (zisoi(geometry, j) - thaw) / (zero_depth - thaw)
+                ),
+                zero(FT),
+            )
+        end
+        diffusivity[j] = abs(value) < floor_value ? floor_value : value
+    end
+    return diffusivity
+end
+
+"""
+    interface_coefficients(parameters, geometry, diffusivity)
+
+Assemble the two interface coefficients of each row of CLM's tridiagonal
+system: `d_m1_zm1` for the interface above a layer and `d_p1_zp1` for the one
+below, both already divided by the node spacing they act across.
+
+Interface diffusivity is a **distance-weighted harmonic mean**, not an
+arithmetic one: the weight on each neighbour's reciprocal diffusivity is the
+fraction of the internode distance lying inside that layer. An arithmetic mean
+would let a highly diffusive layer dominate an interface it only touches.
+
+The reference has a quirk at the bottom: from `nbedrock + 1` downward it sets
+the coefficient below a layer equal to the one above it, rather than computing
+it. That is an override of interior row coefficients rather than a boundary
+condition, so it is reproduced here explicitly.
+"""
+function interface_coefficients(
+    parameters::CLM5BGCSoilModelParameters{FT},
+    geometry::LayerGeometry{FT},
+    diffusivity::AbstractVector{FT},
+) where {FT}
+    n = length(geometry)
+    spacing = geometry.node_spacing
+    nodes = geometry.node_depth
+    above = zeros(FT, n + 1)
+    below = zeros(FT, n + 1)
+    harmonic(weight, near, far) =
+        (near > zero(FT) && far > zero(FT)) ?
+        one(FT) / ((one(FT) - weight) / near + weight / far) : zero(FT)
+    for j in 1:(n + 1)
+        if j == 1
+            above[j] = zero(FT)
+            weight = (nodes[j + 1] - zisoi(geometry, j)) / spacing[j + 1]
+            below[j] =
+                harmonic(weight, diffusivity[j], diffusivity[j + 1]) /
+                spacing[j + 1]
+        elseif j >= geometry.bedrock_layer + 1
+            weight = (zisoi(geometry, j - 1) - nodes[j - 1]) / spacing[j]
+            above[j] =
+                harmonic(weight, diffusivity[j], diffusivity[j - 1]) /
+                spacing[j]
+            below[j] = above[j]
+        else
+            weight_above = (zisoi(geometry, j - 1) - nodes[j - 1]) / spacing[j]
+            above[j] =
+                harmonic(weight_above, diffusivity[j], diffusivity[j - 1]) /
+                spacing[j]
+            weight_below = (nodes[j + 1] - zisoi(geometry, j)) / spacing[j + 1]
+            below[j] =
+                harmonic(weight_below, diffusivity[j], diffusivity[j + 1]) /
+                spacing[j + 1]
+        end
+    end
+    return above, below
+end
+
+"""
+    interface_diffusivity(parameters, geometry, diffusivity)
+
+The face-valued diffusivity (m² s⁻¹) of the shared discretization, in
+ClimaLand's bottom-up face order. Index 1 is the bottom face and index
+`nlayers + 1` the top; both are boundary faces and carry no flux, so they are
+zero.
+
+This is the same distance-weighted harmonic mean that
+[`interface_coefficients`](@ref) uses, before division by the node spacing. It
+is what the continuous mode's `DivergenceF2C(D ⋅ GradientC2F(C))` consumes, so
+the two temporal modes transport on one discretization.
+"""
+function interface_diffusivity(
+    parameters::CLM5BGCSoilModelParameters{FT},
+    geometry::LayerGeometry{FT},
+    diffusivity::AbstractVector{FT},
+) where {FT}
+    n = length(geometry)
+    above, _ = interface_coefficients(parameters, geometry, diffusivity)
+    faces = zeros(FT, n + 1)
+    for j in 2:n
+        faces[n + 2 - j] = above[j] * geometry.node_spacing[j]
+    end
+    return faces
+end
+
+"""
+    transport_solve!(concentration, source, parameters, geometry, above, below, dt)
+
+Advance one column of a transported pool by backward Euler over `dt`, solving
+CLM's tridiagonal system. `concentration` and `source` are in CLM's top-down
+order; `source` is the increment over the step, not a rate.
+
+The system spans `0:nlayers+1`: the two ghost rows impose zero concentration
+gradient, hence zero flux, at both ends. Transport is pure diffusion because
+the reference's advective flux parameter is zero, so the Peclet numbers vanish
+and Patankar's `A` function is identically one.
+
+Carbon that would leak below bedrock is returned to the deepest transporting
+layer rather than lost, as the reference does.
+"""
+function transport_solve!(
+    concentration::AbstractVector{FT},
+    source::AbstractVector{FT},
+    parameters::CLM5BGCSoilModelParameters{FT},
+    geometry::LayerGeometry{FT},
+    above::AbstractVector{FT},
+    below::AbstractVector{FT},
+    dt,
+    workspace,
+) where {FT}
+    n = length(geometry)
+    (a, b, c, r, solution, gamma) = workspace
+    step = FT(dt)
+
+    a[1] = zero(FT)
+    b[1] = one(FT)
+    c[1] = -one(FT)
+    r[1] = zero(FT)
+    for j in 1:n
+        capacity = geometry.thickness[j] / step
+        a[j + 1] = -above[j]
+        c[j + 1] = -below[j]
+        b[j + 1] = -a[j + 1] - c[j + 1] + capacity
+        r[j + 1] = source[j] * capacity + capacity * concentration[j]
+    end
+    a[n + 2] = -one(FT)
+    b[n + 2] = one(FT)
+    c[n + 2] = zero(FT)
+    r[n + 2] = zero(FT)
+
+    thomas!(solution, gamma, a, b, c, r, n + 2)
+    for j in 1:n
+        concentration[j] = solution[j + 1]
+    end
+    bedrock = geometry.bedrock_layer
+    for j in (bedrock + 1):n
+        concentration[bedrock] +=
+            concentration[j] * geometry.thickness[j] /
+            geometry.thickness[bedrock]
+        concentration[j] = zero(FT)
+    end
+    return nothing
+end
+
+"""
+    thomas!(solution, gamma, a, b, c, r, m)
+
+Solve the `m`-row tridiagonal system with sub-diagonal `a`, diagonal `b`,
+super-diagonal `c` and right-hand side `r`, writing into `solution` and using
+`gamma` as scratch.
+"""
+function thomas!(solution, gamma, a, b, c, r, m::Int)
+    beta = b[1]
+    solution[1] = r[1] / beta
+    for j in 2:m
+        gamma[j] = c[j - 1] / beta
+        beta = b[j] - a[j] * gamma[j]
+        solution[j] = (r[j] - a[j] * solution[j - 1]) / beta
+    end
+    for j in (m - 1):-1:1
+        solution[j] -= gamma[j + 1] * solution[j + 1]
+    end
+    return solution
+end
+
+"""
+    transport_workspace(FT, nlayers)
+
+Preallocate the vectors of the tridiagonal solve so a stepping loop does not
+allocate.
+"""
+transport_workspace(::Type{FT}, nlayers::Int) where {FT} =
+    ntuple(_ -> Vector{FT}(undef, nlayers + 2), 6)
+
+"""
+    make_transport_step(model)
+
+Return `transport!(Y, p, t, dt, source)` advancing every transported pool by
+one backward-Euler step of the shared discretization, with `source` supplying
+each pool's increment over the step.
+
+Coarse woody debris is **not** transported: the reference adds its source term
+and leaves it in place.
+
+`source` is called as `source(pool_index)` and returns a subsurface `Field` of
+that pool's increment over the step, or `nothing` for no source. Passing
+`nothing` for `source` itself transports with no source at all.
+"""
+function make_transport_step(model::CLM5BGCSoilModel{FT}) where {FT}
+    geometry = model.geometry
+    parameters = model.parameters
+    drivers = model.drivers
+    name = ClimaLand.name(model)
+    n = length(geometry)
+    workspace = transport_workspace(FT, n)
+    concentration = Vector{FT}(undef, n)
+    increment = Vector{FT}(undef, n)
+
+    function transport!(Y, p, t, dt, source = nothing)
+        state = getproperty(Y, name)
+        diffusivity = layer_diffusivity(
+            parameters,
+            geometry,
+            drivers.active_layer_thickness(t),
+            drivers.previous_year_maximum_active_layer_thickness(t),
+        )
+        above, below = interface_coefficients(parameters, geometry, diffusivity)
+        for (index, pool) in enumerate(POOL_NAMES)
+            data = column_matrix(getproperty(state, Symbol(:c_, pool)))
+            source_field = isnothing(source) ? nothing : source(index)
+            source_data =
+                isnothing(source_field) ? nothing : column_matrix(source_field)
+            transported = index != I_CWD
+            for column in axes(data, 2)
+                for j in 1:n
+                    # ClimaLand orders levels bottom-up; CLM orders them
+                    # top-down.
+                    concentration[j] = data[n + 1 - j, column]
+                    increment[j] =
+                        isnothing(source_data) ? zero(FT) :
+                        source_data[n + 1 - j, column]
+                end
+                if transported
+                    transport_solve!(
+                        concentration,
+                        increment,
+                        parameters,
+                        geometry,
+                        above,
+                        below,
+                        dt,
+                        workspace,
+                    )
+                else
+                    concentration .+= increment
+                end
+                for j in 1:n
+                    data[n + 1 - j, column] = concentration[j]
+                end
+            end
+        end
+        return nothing
+    end
+    return transport!
+end
+
+"""
+    update_interface_diffusivity!(p, model, t)
+
+Write the shared discretization's face-valued diffusivity into the cache, in
+ClimaLand's face ordering, so that the continuous mode's implicit tendency and
+Jacobian use the same interface diffusivities the replicating mode's
+tridiagonal is assembled from.
+"""
+function update_interface_diffusivity!(
+    p,
+    model::CLM5BGCSoilModel{FT},
+    t,
+) where {FT}
+    cache = getproperty(p, ClimaLand.name(model))
+    diffusivity = layer_diffusivity(
+        model.parameters,
+        model.geometry,
+        model.drivers.active_layer_thickness(t),
+        model.drivers.previous_year_maximum_active_layer_thickness(t),
+    )
+    faces = interface_diffusivity(model.parameters, model.geometry, diffusivity)
+    data = column_matrix(cache.face_diffusivity)
+    for column in axes(data, 2)
+        for face in eachindex(faces)
+            data[face, column] = faces[face]
+        end
+    end
+    return nothing
+end
+
+"""
+    make_compute_imp_tendency(model::CLM5BGCSoilModel)
+
+The vertical transport tendency, `∇ ⋅ (D ∇C)` with zero-flux boundaries,
+expressed with ClimaCore operators on the shared face diffusivities. This is
+the piece the continuous mode hands to ClimaLand's timestepper, so transport
+is solved implicitly rather than carried as a stiff explicit term.
+
+Coarse woody debris and the truncation accumulator have no transport.
+"""
+function ClimaLand.make_compute_imp_tendency(
+    model::CLM5BGCSoilModel{FT},
+) where {FT}
+    name = ClimaLand.name(model)
+    function compute_imp_tendency!(dY, Y, p, t)
+        cache = getproperty(p, name)
+        state = getproperty(Y, name)
+        tendency = getproperty(dY, name)
+        gradc2f = ClimaCore.Operators.GradientC2F()
+        divf2c = ClimaCore.Operators.DivergenceF2C(
+            top = ClimaCore.Operators.SetValue(
+                ClimaCore.Geometry.WVector(zero(FT)),
+            ),
+            bottom = ClimaCore.Operators.SetValue(
+                ClimaCore.Geometry.WVector(zero(FT)),
+            ),
+        )
+        for (index, pool) in enumerate(POOL_NAMES)
+            variable = Symbol(:c_, pool)
+            rate = getproperty(tendency, variable)
+            if index == I_CWD
+                rate .= zero(FT)
+            else
+                pool_field = getproperty(state, variable)
+                @. rate = -divf2c(-cache.face_diffusivity * gradc2f(pool_field))
+            end
+        end
+        tendency.c_truncation .= zero(FT)
+        return nothing
+    end
+    return compute_imp_tendency!
+end
+
+function ClimaLand.make_update_implicit_aux(model::CLM5BGCSoilModel)
+    update_implicit_aux!(p, Y, t) = nothing
+    return update_implicit_aux!
+end
+
+"""
+    make_compute_jacobian(model::CLM5BGCSoilModel)
+
+The tridiagonal Jacobian of the transport tendency, from the same face
+diffusivities the tendency uses, so ClimaLand's timestepper solves the
+continuous mode's transport implicitly.
+"""
+function ClimaLand.make_compute_jacobian(model::CLM5BGCSoilModel{FT}) where {FT}
+    name = ClimaLand.name(model)
+    function compute_jacobian!(jacobian, Y, p, dtγ, t)
+        (; matrix) = jacobian
+        cache = getproperty(p, name)
+        divf2c_matrix = ClimaCore.MatrixFields.operator_matrix(
+            ClimaCore.Operators.DivergenceF2C(),
+        )
+        gradc2f_matrix = ClimaCore.MatrixFields.operator_matrix(
+            ClimaCore.Operators.GradientC2F(
+                top = ClimaCore.Operators.SetGradient(
+                    ClimaCore.Geometry.WVector(zero(FT)),
+                ),
+                bottom = ClimaCore.Operators.SetGradient(
+                    ClimaCore.Geometry.WVector(zero(FT)),
+                ),
+            ),
+        )
+        for (index, pool) in enumerate(POOL_NAMES)
+            index == I_CWD && continue
+            variable = MatrixFields.FieldName(name, Symbol(:c_, pool))
+            block = matrix[variable, variable]
+            @. block =
+                float(dtγ) * (
+                    divf2c_matrix() ⋅ (
+                        MatrixFields.DiagonalMatrixRow(cache.face_diffusivity) ⋅
+                        gradc2f_matrix()
+                    )
+                ) - (LinearAlgebra.I,)
+        end
+        return nothing
+    end
+    return compute_jacobian!
+end
+
+"""
     make_legacy_step(model)
 
 Return `step!(Y, p, t, dt)` performing CLM's discrete sequence for one
-timestep: update the rate modifiers and the cascade from the pool values at
-the start of the step, apply the cascade increment to pool state, then apply
-precision control.
+timestep:
+
+1. update the rate modifiers and the cascade from the pool values at the start
+   of the step;
+2. assemble `decomp_cpools_sourcesink` -- the cascade increment over the step;
+3. solve the implicit vertical transport with that source on the right-hand
+   side, so the transported pools are redistributed within the step;
+4. apply precision control.
 
 This is the replicating mode's operator ordering made explicit, and it is the
-seam that vertical transport and the two external-input paths extend. The
-continuous mode has no such sequence: it hands the same tendency to
-ClimaLand's timestepper.
+seam the two external-input paths extend. The continuous mode has no such
+sequence: it hands the cascade to `make_compute_exp_tendency` and the same
+transport discretization to `make_compute_imp_tendency`.
 """
 function make_legacy_step(
     model::CLM5BGCSoilModel{FT, PS, D, DR, LegacyDaily},
 ) where {FT, PS, D, DR}
     update_aux! = ClimaLand.make_update_aux(model)
+    transport! = make_transport_step(model)
     name = ClimaLand.name(model)
     function legacy_step!(Y, p, t, dt)
         update_aux!(p, Y, t)
         cache = getproperty(p, name)
-        state = getproperty(Y, name)
-        # CLM assembles `decomp_cpools_sourcesink` from the cascade over the
-        # timestep and adds it to pool state; only transport is implicit.
-        for (index, pool) in enumerate(POOL_NAMES)
-            field = getproperty(state, Symbol(:c_, pool))
-            @. field += dt * getindex(cache.cascade_fluxes, index)
+        fluxes = cache.cascade_fluxes
+        function cascade_source(index)
+            @. cache.transport_source = FT(dt) * getindex(fluxes, index)
+            return cache.transport_source
         end
+        transport!(Y, p, t, dt, cascade_source)
         precision_control!(Y, model)
         return nothing
     end
