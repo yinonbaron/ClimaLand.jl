@@ -19,6 +19,16 @@ Always read the ClimaLand-specific structure guide before working in this reposi
 
 - [docs/src/repo_structure.md](docs/src/repo_structure.md) — directory tree, environments, and test groups for *this* repo.
 
+## Agent skills
+
+### Issue tracker
+
+Issues live as GitHub issues in the `yinonbaron/ClimaLand.jl` fork, via the `gh` CLI. See [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md).
+
+### Domain docs
+
+Single-context: one `CONTEXT.md` plus `docs/adr/` at the repo root, both created lazily. See [docs/agents/domain.md](docs/agents/domain.md).
+
 ## Local norms
 
 - For runtime validation of experiments, prefer `julia --project=.buildkite ...` as the `.buildkite` environment manages the necessary dependencies for simulations.
