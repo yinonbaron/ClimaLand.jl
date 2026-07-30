@@ -41,6 +41,22 @@ that operator. It was kept separate anyway because it is a bias rather than
 noise, it falls on CWD — the dominant input to the slowest pool — and the split
 costs fourteen fields.
 
+## Update: the bias, measured
+
+The Julia side now applies each path where the reference does, and the
+difference has been measured rather than argued. Over a 30-day driven case on
+the reference geometry, collapsing the two arrays into one moves the profile by
+2.6e-7 to 4.4e-7 relative across the transported pools.
+
+One expectation above needs correcting. The bias does **not** fall on coarse
+woody debris: CWD is the one pool `SoilBiogeochemLittVertTransp` does not
+transport (`if (.not. is_cwd(s))`), so routing its input through the transport
+step is the same arithmetic as applying it afterwards, and the measured
+difference for CWD is 2.7e-14 — roundoff. The bias falls on the litter and soil
+pools instead. The split is still worth its fourteen fields for the reason
+given above: gap mortality, harvest and fire write litter as well as CWD on the
+direct path, and that part is transported.
+
 This defers a real problem: a coupled ClimaLand run still needs something to
 distribute canopy litterfall over depth and split it metabolic/cellulose/lignin.
 That belongs in the canopy-to-soil coupling layer, not in this model.

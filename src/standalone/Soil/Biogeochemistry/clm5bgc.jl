@@ -488,6 +488,8 @@ ClimaLand.auxiliary_vars(::CLM5BGCSoilModel) = (
     :sand_fraction,
     :cascade_fluxes,
     :heterotrophic_respiration,
+    :transported_carbon_input,
+    :direct_carbon_input,
     :transport_source,
     :face_diffusivity,
 )
@@ -495,11 +497,13 @@ ClimaLand.auxiliary_types(::CLM5BGCSoilModel{FT}) where {FT} = (
     ntuple(_ -> FT, 9)...,
     StaticArrays.SVector{N_POOLS + N_TRANSITIONS, FT},
     FT,
+    StaticArrays.SVector{N_POOLS, FT},
+    StaticArrays.SVector{N_POOLS, FT},
     FT,
     FT,
 )
 ClimaLand.auxiliary_domain_names(model::CLM5BGCSoilModel) =
-    (ntuple(_ -> :subsurface, 12)..., :subsurface_face)
+    (ntuple(_ -> :subsurface, 14)..., :subsurface_face)
 
 """
     century_temperature_response(t_celsius)
@@ -941,6 +945,13 @@ function ClimaLand.make_update_aux(model::CLM5BGCSoilModel{FT}) where {FT}
         )
         @. cache.heterotrophic_respiration =
             total_respiration(cache.cascade_fluxes)
+
+        # The two input paths are read separately and never summed: which one
+        # an input arrives on decides whether it is transported this timestep.
+        @. cache.transported_carbon_input =
+            drivers.transported_carbon_input(z, t)
+        @. cache.direct_carbon_input = drivers.direct_carbon_input(z, t)
+
         update_interface_diffusivity!(p, model, t)
         return nothing
     end
@@ -950,25 +961,41 @@ end
 """
     make_compute_exp_tendency(model::CLM5BGCSoilModel)
 
-The pool tendency from the decomposition cascade. Both temporal modes share
-one tendency expression -- CLM computes every potential loss from the pool
-values at the start of its step, so the replicating mode's ordered map and the
-continuous mode's rate are the same function of state. The modes differ in how
-that rate is integrated, and in that only the replicating mode applies
-precision control.
+The explicit pool tendency: the decomposition cascade plus the external
+inputs.
+
+Both temporal modes share one cascade expression -- CLM computes every
+potential loss from the pool values at the start of its step, so the
+replicating mode's ordered map and the continuous mode's rate are the same
+function of state. The modes differ in how that rate is integrated, and in
+that only the replicating mode applies precision control.
+
+**The two input paths are treated differently by the two modes, deliberately.**
+The replicating mode routes transported inputs into the right-hand side of the
+transport solve and applies direct inputs to pool state afterwards, matching
+the two points at which the reference applies them. The continuous mode has no
+operator-split sequence to place them within, so both paths enter here as
+source *rates* and are transported by whatever the timestepper does next. The
+distinction is a property of the reference's discrete sequence rather than of
+the physics, so it has no continuous analogue; collapsing it here is a choice
+rather than an oversight, and it is why the replicating mode is the one that
+carries parity claims.
 """
 function ClimaLand.make_compute_exp_tendency(model::CLM5BGCSoilModel)
     name = ClimaLand.name(model)
     function compute_exp_tendency!(dY, Y, p, t)
-        fluxes = getproperty(p, name).cascade_fluxes
+        cache = getproperty(p, name)
+        fluxes = cache.cascade_fluxes
+        transported = cache.transported_carbon_input
+        direct = cache.direct_carbon_input
         tendency = getproperty(dY, name)
-        @. tendency.c_litter_metabolic = getindex(fluxes, I_LITTER_METABOLIC)
-        @. tendency.c_litter_cellulose = getindex(fluxes, I_LITTER_CELLULOSE)
-        @. tendency.c_litter_lignin = getindex(fluxes, I_LITTER_LIGNIN)
-        @. tendency.c_cwd = getindex(fluxes, I_CWD)
-        @. tendency.c_soil_active = getindex(fluxes, I_SOIL_ACTIVE)
-        @. tendency.c_soil_slow = getindex(fluxes, I_SOIL_SLOW)
-        @. tendency.c_soil_passive = getindex(fluxes, I_SOIL_PASSIVE)
+        for (index, pool) in enumerate(POOL_NAMES)
+            rate = getproperty(tendency, Symbol(:c_, pool))
+            @. rate =
+                getindex(fluxes, index) +
+                getindex(transported, index) +
+                getindex(direct, index)
+        end
         tendency.c_truncation .= zero(eltype(tendency.c_truncation))
         return nothing
     end
@@ -1430,15 +1457,23 @@ timestep:
 
 1. update the rate modifiers and the cascade from the pool values at the start
    of the step;
-2. assemble `decomp_cpools_sourcesink` -- the cascade increment over the step;
+2. assemble `decomp_cpools_sourcesink` -- the cascade increment over the step
+   plus the **transported** external inputs;
 3. solve the implicit vertical transport with that source on the right-hand
-   side, so the transported pools are redistributed within the step;
-4. apply precision control.
+   side, so both the cascade and the transported inputs are redistributed
+   within the step;
+4. apply the **direct** external inputs to pool state, after the solve has run,
+   so they are not transported until the following step;
+5. apply precision control.
 
-This is the replicating mode's operator ordering made explicit, and it is the
-seam the two external-input paths extend. The continuous mode has no such
-sequence: it hands the cascade to `make_compute_exp_tendency` and the same
-transport discretization to `make_compute_imp_tendency`.
+Steps 2 and 4 are the two points at which the reference applies external
+inputs, and keeping them apart is the entire purpose of the two-array driver
+contract. Collapsing them would move gap-mortality, harvest and fire inputs
+into a solve they never entered.
+
+The continuous mode has no such sequence: it hands the cascade and both input
+paths to `make_compute_exp_tendency` and the same transport discretization to
+`make_compute_imp_tendency`.
 """
 function make_legacy_step(
     model::CLM5BGCSoilModel{FT, PS, D, DR, LegacyDaily},
@@ -1449,12 +1484,22 @@ function make_legacy_step(
     function legacy_step!(Y, p, t, dt)
         update_aux!(p, Y, t)
         cache = getproperty(p, name)
+        state = getproperty(Y, name)
         fluxes = cache.cascade_fluxes
-        function cascade_source(index)
-            @. cache.transport_source = FT(dt) * getindex(fluxes, index)
+        transported = cache.transported_carbon_input
+        function transported_source(index)
+            @. cache.transport_source =
+                FT(dt) *
+                (getindex(fluxes, index) + getindex(transported, index))
             return cache.transport_source
         end
-        transport!(Y, p, t, dt, cascade_source)
+        transport!(Y, p, t, dt, transported_source)
+        # Direct inputs bypass transport: the reference writes them into pool
+        # state after the solve has already run.
+        for (index, pool) in enumerate(POOL_NAMES)
+            field = getproperty(state, Symbol(:c_, pool))
+            @. field += FT(dt) * getindex(cache.direct_carbon_input, index)
+        end
         precision_control!(Y, model)
         return nothing
     end

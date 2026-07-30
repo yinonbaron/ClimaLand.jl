@@ -900,3 +900,219 @@ end
     @test maximum(final) < maximum(initial)
     @test all(x -> x > -1e-12, final)
 end
+
+"""
+Litter, coarse woody debris and soil inputs on the two reference code paths.
+`transported` inputs are what phenology writes into
+`decomp_cpools_sourcesink_col`; `direct` inputs are what gap mortality,
+harvest, fire and dynamic landuse write straight into `decomp_cpools_vr_col`
+after the transport solve. They are never summed.
+"""
+function driven_input_model(
+    ::Type{FT};
+    temporal_mode = LegacyDaily(),
+    collapse = false,
+) where {FT}
+    surface_profile(z) = exp(z / FT(0.2))
+    transported(z, t) = StaticArrays.SVector{7, FT}(
+        FT(4e-8) * surface_profile(z),
+        FT(6e-8) * surface_profile(z),
+        FT(2e-8) * surface_profile(z),
+        zero(FT),
+        zero(FT),
+        zero(FT),
+        zero(FT),
+    )
+    # Gap mortality feeds litter as well as coarse woody debris.
+    direct(z, t) = StaticArrays.SVector{7, FT}(
+        FT(1e-8) * surface_profile(z),
+        FT(3e-8) * surface_profile(z),
+        FT(1e-8) * surface_profile(z),
+        FT(9e-8) * surface_profile(z),
+        zero(FT),
+        zero(FT),
+        zero(FT),
+    )
+    drivers = CLM5BGC.PrescribedDrivers(;
+        soil_temperature = (z, t) -> FT(288) + FT(4) * z,
+        soil_matric_potential = (z, t) -> FT(-0.05) + FT(0.01) * z,
+        active_layer_thickness = t -> FT(100),
+        previous_year_maximum_active_layer_thickness = t -> FT(100),
+        transported_carbon_input = collapse ?
+                                   (z, t) ->
+            transported(z, t) .+ direct(z, t) : transported,
+        direct_carbon_input = collapse ? CLM5BGC.no_pool_input : direct,
+    )
+    return clm5bgc_test_model(FT; temporal_mode, drivers)
+end
+
+@testset "CLM5BGC driven run closes mass" begin
+    FT = Float64
+    model = driven_input_model(FT)
+    Y, p, _ = ClimaLand.initialize(model)
+    thicknesses = clm_20sl_layer_thicknesses(FT)
+
+    z = ClimaLand.Domains.coordinates(model.domain).subsurface.z
+    @. Y.clm5bgc_soil.c_litter_metabolic = FT(0.02) * exp(z / FT(0.1))
+    @. Y.clm5bgc_soil.c_litter_cellulose = FT(0.05) * exp(z / FT(0.1))
+    @. Y.clm5bgc_soil.c_litter_lignin = FT(0.03) * exp(z / FT(0.1))
+    @. Y.clm5bgc_soil.c_cwd = FT(0.10) * exp(z / FT(0.3))
+    @. Y.clm5bgc_soil.c_soil_active = FT(0.4) * exp(z / FT(0.5))
+    @. Y.clm5bgc_soil.c_soil_slow = FT(3.0) * exp(z / FT(1.0))
+    @. Y.clm5bgc_soil.c_soil_passive = FT(6.0) * exp(z / FT(2.0))
+    Y.clm5bgc_soil.c_truncation .= zero(FT)
+
+    integrate(field) =
+        sum(reverse(vec(Array(CLM5BGC.column_matrix(field)))) .* thicknesses)
+    pool_stock(Y) = sum(
+        integrate(getproperty(Y.clm5bgc_soil, Symbol(:c_, pool))) for
+        pool in CLM5BGC.POOL_NAMES
+    )
+
+    initial_stock = pool_stock(Y)
+    step! = CLM5BGC.make_legacy_step(model)
+    dt = FT(1800)
+    steps = Int(60 * 86400 ÷ 1800)
+    respired = zero(FT)
+    supplied = zero(FT)
+    for n in 1:steps
+        t = (n - 1) * dt
+        step!(Y, p, t, dt)
+        respired += dt * integrate(p.clm5bgc_soil.heterotrophic_respiration)
+        for index in 1:(CLM5BGC.N_POOLS)
+            for path in (:transported_carbon_input, :direct_carbon_input)
+                data = Array(
+                    CLM5BGC.column_matrix(getproperty(p.clm5bgc_soil, path)),
+                )
+                supplied +=
+                    dt * sum(
+                        reverse([row[index] for row in eachrow(data)]) .* thicknesses,
+                    )
+            end
+        end
+    end
+    truncated = integrate(Y.clm5bgc_soil.c_truncation)
+    final_stock = pool_stock(Y)
+
+    @test supplied > zero(FT)
+    @test respired > zero(FT)
+    # Initial stock plus inputs minus respired minus truncated equals the
+    # final stock. Nothing leaches: both boundaries are zero-flux and carbon
+    # that would leak below bedrock is returned to the deepest transporting
+    # layer.
+    residual = initial_stock + supplied - respired - truncated - final_stock
+    relative = abs(residual) / (initial_stock + supplied)
+    @info "CLM5BGC driven mass closure" relative truncated
+    @test relative < 1e-12
+    # Precision control fires in the deepest layers, where the active pool
+    # falls below `ccrit`. What it removes is tracked rather than discarded,
+    # which is why the closure above balances at all.
+    @test truncated > zero(FT)
+    @test truncated < FT(1e-6) * initial_stock
+end
+
+@testset "CLM5BGC input paths are not interchangeable" begin
+    FT = Float64
+    thicknesses = clm_20sl_layer_thicknesses(FT)
+
+    function run(collapse)
+        model = driven_input_model(FT; collapse)
+        Y, p, _ = ClimaLand.initialize(model)
+        for pool in CLM5BGC.POOL_NAMES
+            getproperty(Y.clm5bgc_soil, Symbol(:c_, pool)) .= zero(FT)
+        end
+        Y.clm5bgc_soil.c_truncation .= zero(FT)
+        step! = CLM5BGC.make_legacy_step(model)
+        dt = FT(1800)
+        for n in 1:Int(30 * 86400 ÷ 1800)
+            step!(Y, p, (n - 1) * dt, dt)
+        end
+        return Y
+    end
+
+    split = run(false)
+    collapsed = run(true)
+
+    # Collapsing the two paths changes results: the direct inputs would enter
+    # a transport solve they never entered, gaining exactly one timestep of
+    # that operator per step.
+    differences = Dict{Symbol, FT}()
+    for pool in CLM5BGC.POOL_NAMES
+        name = Symbol(:c_, pool)
+        a = vec(
+            Array(CLM5BGC.column_matrix(getproperty(split.clm5bgc_soil, name))),
+        )
+        b = vec(
+            Array(
+                CLM5BGC.column_matrix(
+                    getproperty(collapsed.clm5bgc_soil, name),
+                ),
+            ),
+        )
+        scale = maximum(abs.(a))
+        differences[pool] = scale > 0 ? maximum(abs.(a .- b)) / scale : zero(FT)
+    end
+    @info "CLM5BGC collapsed-path difference by pool" differences
+    @test any(values(differences) .> zero(FT))
+    @test differences[:litter_metabolic] > zero(FT)
+    @test differences[:litter_cellulose] > zero(FT)
+    # Coarse woody debris is the exception, and it is worth naming: it is not
+    # transported at all, so routing its input through the transport step is
+    # the same arithmetic as applying it afterwards, up to the order in which
+    # the two increments are summed. The transported pools differ by parts in
+    # ten million; CWD differs only at roundoff.
+    @test differences[:cwd] < 1e-12
+    @test differences[:litter_metabolic] > 1e5 * differences[:cwd]
+
+    # Total column stock is unchanged -- transport conserves mass -- so the
+    # difference is a redistribution with depth rather than a gain or a loss.
+    integrate(Y, pool) = sum(
+        reverse(
+            vec(
+                Array(
+                    CLM5BGC.column_matrix(
+                        getproperty(Y.clm5bgc_soil, Symbol(:c_, pool)),
+                    ),
+                ),
+            ),
+        ) .* thicknesses,
+    )
+    for pool in CLM5BGC.POOL_NAMES
+        @test integrate(split, pool) ≈ integrate(collapsed, pool) rtol = 1e-6
+    end
+end
+
+@testset "CLM5BGC continuous mode applies both paths as rates" begin
+    FT = Float64
+    model = driven_input_model(FT; temporal_mode = ContinuousRate())
+    Y, p, _ = ClimaLand.initialize(model)
+    for pool in CLM5BGC.POOL_NAMES
+        getproperty(Y.clm5bgc_soil, Symbol(:c_, pool)) .= zero(FT)
+    end
+    ClimaLand.make_set_initial_cache(model)(p, Y, zero(FT))
+    dY = similar(Y)
+    ClimaLand.make_exp_tendency(model)(dY, Y, p, zero(FT))
+
+    # With empty pools the cascade produces nothing, so the explicit tendency
+    # is exactly the sum of the two input paths: in a continuous formulation
+    # there is no point in the sequence at which to place them differently.
+    transported =
+        Array(CLM5BGC.column_matrix(p.clm5bgc_soil.transported_carbon_input))
+    direct = Array(CLM5BGC.column_matrix(p.clm5bgc_soil.direct_carbon_input))
+    for (index, pool) in enumerate(CLM5BGC.POOL_NAMES)
+        rate = vec(
+            Array(
+                CLM5BGC.column_matrix(
+                    getproperty(dY.clm5bgc_soil, Symbol(:c_, pool)),
+                ),
+            ),
+        )
+        expected =
+            [row[index] for row in eachrow(transported)] .+ [row[index] for row in eachrow(direct)]
+        @test rate ≈ expected
+    end
+    # The paths are still carried separately in the drivers and the cache, so
+    # the replicating mode can place them where the reference does.
+    @test haskey(p.clm5bgc_soil, :transported_carbon_input)
+    @test haskey(p.clm5bgc_soil, :direct_carbon_input)
+end

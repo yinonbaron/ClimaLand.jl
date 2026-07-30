@@ -238,9 +238,43 @@ than by source process**, and the two are never summed:
   are not transported until the following timestep.
 
 Aggregating within a path is exactly lossless. Aggregating across paths would
-move gap-mortality and fire inputs into a solve they never entered: a small but
-systematic bias, falling on coarse woody debris, which is the dominant input to
-the slowest pool.
+move gap-mortality, harvest and fire inputs into a solve they never entered:
+a small but systematic bias, gaining exactly one timestep of the transport
+operator per step.
+
+The bias is *demonstrated*, not asserted. Running the same 30-day driven case
+with the paths split and with them collapsed into the transported array changes
+the profile by 2.6e-7 to 4.4e-7 relative across the transported pools. Coarse
+woody debris is the one exception, and it is worth naming: CWD is not
+transported at all, so routing its input through the transport step is the same
+arithmetic as applying it afterwards, and its difference sits at roundoff
+(2.7e-14). The bias therefore falls on the litter and soil pools rather than on
+CWD itself; what CWD contributes is that gap mortality, its dominant source,
+also writes litter on the same direct path.
+
+Column stock is nearly unchanged — transport conserves mass — so the difference
+is a redistribution with depth, with a residual stock change of order 1e-9
+relative from the redistributed profile decomposing at a slightly different
+depth-weighted rate.
+
+### Where each path is applied
+
+The replicating mode's sequence is:
+
+1. update the rate modifiers and the cascade from the pool values at the start
+   of the step;
+2. assemble `decomp_cpools_sourcesink` = cascade increment + **transported**
+   inputs;
+3. solve the implicit vertical transport with that on the right-hand side;
+4. apply the **direct** inputs to pool state, after the solve;
+5. apply precision control.
+
+In the continuous mode there is no operator-split sequence to place them
+within, so **both paths enter the explicit tendency as source rates** and are
+transported by whatever the timestepper does next. This is a deliberate choice
+rather than an oversight: the distinction is a property of the reference's
+discrete sequence, not of the physics, so it has no continuous analogue. It is
+also why the replicating mode is the one that carries parity claims.
 
 ## Temporal modes
 
