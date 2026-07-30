@@ -11,4 +11,7 @@ ClimaLand.AbstractImExModel
 ClimaLand.name
 ClimaLand.initialize
 ClimaLand.get_earth_param_set
+ClimaLand.AbstractTemporalMode
+ClimaLand.LegacyDaily
+ClimaLand.ContinuousRate
 ```
