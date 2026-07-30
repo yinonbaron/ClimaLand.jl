@@ -12,6 +12,7 @@ ClimaLand.Soil.Biogeochemistry.SoilCO2Model
 ClimaLand.Soil.Biogeochemistry.CASA.CASASoilModel
 ClimaLand.Soil.Biogeochemistry.MIMICS.MIMICSSoilModel
 ClimaLand.Soil.Biogeochemistry.CORPSE.CORPSESoilModel
+ClimaLand.Soil.Biogeochemistry.CLM5BGC.CLM5BGCSoilModel
 ```
 
 ## Parameter Structure
@@ -26,6 +27,7 @@ ClimaLand.Soil.Biogeochemistry.MIMICS.NitrogenParameters
 ClimaLand.Soil.Biogeochemistry.MIMICS.MIMICSSoilModelParameters
 ClimaLand.Soil.Biogeochemistry.CORPSE.CarbonParameters
 ClimaLand.Soil.Biogeochemistry.CORPSE.CORPSESoilModelParameters
+ClimaLand.Soil.Biogeochemistry.CLM5BGC.CLM5BGCSoilModelParameters
 ```
 
 ## Model-specific Types
@@ -52,6 +54,7 @@ ClimaLand.Soil.Biogeochemistry.CORPSE.PrescribedDrivers
 ClimaLand.Soil.Biogeochemistry.CORPSE.AbstractTemporalMode
 ClimaLand.Soil.Biogeochemistry.CORPSE.LegacyDaily
 ClimaLand.Soil.Biogeochemistry.CORPSE.ContinuousRate
+ClimaLand.Soil.Biogeochemistry.CLM5BGC.PrescribedDrivers
 ```
 
 ## Functions of State
@@ -109,6 +112,20 @@ ClimaLand.Soil.Biogeochemistry.CORPSE.update_cohort
 ClimaLand.Soil.Biogeochemistry.CORPSE.daily_carbon_map
 ClimaLand.Soil.Biogeochemistry.CORPSE.continuous_cohort_tendencies
 ClimaLand.Soil.Biogeochemistry.CORPSE.continuous_carbon_fluxes
+```
+
+## CLM5BGC Functions of State
+
+```@docs
+ClimaLand.Soil.Biogeochemistry.CLM5BGC.layer_interfaces
+ClimaLand.Soil.Biogeochemistry.CLM5BGC.clm5bgc_column
+ClimaLand.Soil.Biogeochemistry.CLM5BGC.century_temperature_response
+ClimaLand.Soil.Biogeochemistry.CLM5BGC.temperature_normalization_factor
+ClimaLand.Soil.Biogeochemistry.CLM5BGC.temperature_modifier
+ClimaLand.Soil.Biogeochemistry.CLM5BGC.water_modifier
+ClimaLand.Soil.Biogeochemistry.CLM5BGC.depth_modifier
+ClimaLand.Soil.Biogeochemistry.CLM5BGC.anoxia_modifier
+ClimaLand.Soil.Biogeochemistry.CLM5BGC.rate_modifier
 ```
 
 ## Extendible Functions

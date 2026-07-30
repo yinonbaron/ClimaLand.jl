@@ -652,11 +652,13 @@ end
 
 @testset "Explicit layer interfaces" begin
     for FT in (Float32, Float64)
-        # CLM's '20SL_8.5m' layer thicknesses: piecewise linear in dz.
+        # CLM's '20SL_8.5m' layer thicknesses: three linear segments, so the
+        # thickness grows by 2 cm per layer over 1-4, by 4 cm over 5-13, and
+        # by 10 cm over 14-20, reaching 8.60 m in twenty layers.
         dz_clm = FT.([
-            fill(0.02, 4)
-            fill(0.04, 9)
-            fill(0.10, 7)
+            0.02 .* (1:4)
+            0.08 .+ 0.04 .* (1:9)
+            0.44 .+ 0.10 .* (1:7)
         ])
         z_interfaces = FT.(reverse(-cumsum([FT(0); dz_clm])))
         zlim = (z_interfaces[1], z_interfaces[end])

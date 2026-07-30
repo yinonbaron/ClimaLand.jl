@@ -54,6 +54,7 @@ standalone_models = [
             "CASA soil carbon model" => "standalone/pages/soil/biogeochemistry/CASA_model.md",
             "MIMICS soil carbon model" => "standalone/pages/soil/biogeochemistry/MIMICS_model.md",
             "CORPSE soil carbon model" => "standalone/pages/soil/biogeochemistry/CORPSE_model.md",
+            "CLM5BGC soil carbon model" => "standalone/pages/soil/biogeochemistry/CLM5BGC_model.md",
         ]
     ]
     "Snow" => ["Snow model" => "standalone/pages/snow/snow_model.md"]
