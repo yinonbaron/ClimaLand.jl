@@ -31,8 +31,10 @@ scripts/create_instrumented_case.sh  the patched case (§6)
 scripts/verify_external_inputs.py  aggregate closure checks (§6)
 scripts/create_production_case.sh  the production window (§7)
 scripts/extract_bgc_columns.py     global tape -> per-site columns
+scripts/extract_carbon_fixtures.py bounded natural-column fixtures for #76
 scripts/assemble_bgc_bundle.sh     build the bundle and its manifest
 scripts/validate_bgc_bundle.py     internal-consistency checks on the bundle
+scripts/test_reference_tools.py    synthetic extraction and closure tests
 namelists/<case>/                  the exact namelists each case ran with
 fixtures/                          small per-site files the test suite reads
 ```
@@ -203,6 +205,8 @@ compared against the same column of the global run:
 | `SNOW` | 1.1e-05 mm/s | identical | identical | 2.1e-05 mm/s |
 | `TBOT` | 2.09 K | 1.75 K | 1.88 K | 3.35 K |
 | `QBOT` | 4.6e-04 kg/kg | 5.1e-05 | 1.9e-03 | 8.9e-05 |
+| `WIND` | 0.32 m/s | 0.16 m/s | 0.22 m/s | 0.39 m/s |
+| `FSDS` | 154 W/m² | 264 W/m² | 255 W/m² | 5.3 W/m² |
 | `FLDS` | 13.1 W/m² | 3.0 W/m² | 4.9 W/m² | 6.8 W/m² |
 | `PBOT` | 192 Pa | 73 Pa | 49 Pa | 233 Pa |
 
@@ -359,6 +363,9 @@ Cost of the instrumented timestep tape, measured: **42 GiB per simulated day**
 globally, so a 10-day window is about 420 GiB of raw tape. The raw tape is
 disposable; the bundle, a few hundred MB, is the deliverable.
 
+The 10-day production run completed on 2026-07-30. It produced ten daily `h1`
+files of 44,296,180,072 bytes each from the branch restart at `0021-01-01`.
+
 The bundle serves two roles that must not be conflated. As a **driver tape** it
 supplies the prescribed drivers and both external input paths that force the
 translation. As a **reference** it supplies the pool trajectories the
@@ -391,4 +398,34 @@ pools are on `levsoi`, nitrogen pools on `levdcmp`, `TSOI` and `SOILPSI` on
 `levgrnd`.
 
 Verify integrity after copying with the command printed in `MANIFEST.txt`, and
-re-run `validate_bgc_bundle.py` to confirm internal consistency.
+re-run `validate_bgc_bundle.py` to confirm completeness, carbon-pool mass
+closure, external mineral-N input reconciliation, finite values, physical
+bounds, and the initial-condition relationship.
+
+### Small carbon-only fixtures
+
+The full per-site bundle remains too large for ordinary package tests. Extract
+a bounded fixture for issue #76 from the first production tape file with:
+
+```bash
+$CLM5BGC_PYTHON scripts/extract_carbon_fixtures.py \
+  --rundir $CESM_SCRATCH/CLM5BGCREF_f19_prod/run \
+  --case CLM5BGCREF_f19_prod \
+  --sites $CLM5REF_ROOT/scripts/sites.json \
+  --restart $CESM_SCRATCH/CLM5BGCREF_f19_prod/run/CLM5REF_BgcCrop_f19.clm2.r.0021-01-01-00000.nc \
+  --out fixtures --steps 4
+```
+
+Each site receives a four-timestep carbon driver file and a double-precision
+restart extract. Only the natural-vegetation soil column is retained; `WIND`
+and `FSDS` are reduced to the site's 1×1 latitude/longitude cell. The selected
+fields cover the seven carbon pools, both external-input paths, cascade and
+transport fluxes, rate modifiers, soil and hydrologic drivers, and echoed
+atmospheric forcing. The `--steps` bound is restricted to 1–48 so the fixture
+cannot accidentally become a production-tape copy.
+
+Run the synthetic tooling tests with:
+
+```bash
+$CLM5BGC_PYTHON scripts/test_reference_tools.py -v
+```

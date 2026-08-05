@@ -82,23 +82,38 @@ def site_indices(files, j, i, single_point=False):
                 a = np.asarray(ds.variables[ix][:], dtype=int)
                 b = np.asarray(ds.variables[jy][:], dtype=int)
                 hits = np.where((a == i + 1) & (b == j + 1))[0]
-            lun = prefix + "ityplun"
-            if dim != "gridcell" and lun in ds.variables:
-                types = np.asarray(ds.variables[lun][:], dtype=int)
+            type_name = {
+                "column": "cols1d_itype_lunit",
+                "landunit": "land1d_ityplunit",
+            }.get(dim)
+            if type_name is not None and type_name in ds.variables:
+                types = np.asarray(ds.variables[type_name][:], dtype=int)
                 natveg = hits[types[hits] == 1]
                 hits = natveg if len(natveg) else hits
             if len(hits) == 0:
                 raise ValueError(f"no {dim} at (j={j}, i={i})")
             idx[dim] = int(hits[0])
+        # WIND and FSDS retain the rectangular history lat/lon axes rather than
+        # being mapped to a CLM subgrid dimension.
+        if "lat" in ds.dimensions:
+            idx["lat"] = 0 if single_point else j
+        if "lon" in ds.dimensions:
+            idx["lon"] = 0 if single_point else i
     return idx
 
 
 def select_cell(data, dims, idx):
     """Reduce a tape variable to (time,) or (time, lev) at the site."""
+    selected = data
+    selected_dims = list(dims)
+    found = False
     for name, index in idx.items():
-        if name in dims:
-            return np.take(data, index, axis=dims.index(name))
-    return None
+        if name in selected_dims:
+            axis = selected_dims.index(name)
+            selected = np.take(selected, index, axis=axis)
+            selected_dims.pop(axis)
+            found = True
+    return selected if found else None
 
 
 def compare(a, b):
