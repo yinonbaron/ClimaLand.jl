@@ -365,6 +365,11 @@ disposable; the bundle, a few hundred MB, is the deliverable.
 
 The 10-day production run completed on 2026-07-30. It produced ten daily `h1`
 files of 44,296,180,072 bytes each from the branch restart at `0021-01-01`.
+The portable bundle was assembled on 2026-08-05 at
+`$CLM5REF_ROOT/bundle_clm5bgc`: 40 daily site extracts, four restart extracts,
+and the supporting provenance files occupy 160,186,247 bytes in 68 files
+(including the manifest). The internal-consistency validator passed for all
+four sites and all 67 payload checksums in `MANIFEST.txt` verify.
 
 The bundle serves two roles that must not be conflated. As a **driver tape** it
 supplies the prescribed drivers and both external input paths that force the
