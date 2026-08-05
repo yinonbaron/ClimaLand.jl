@@ -77,11 +77,20 @@ function initialize_jacobian(Y::ClimaCore.Fields.FieldVector)
         @name(canopy.energy.T),
         @name(soilco2.CO2),
         @name(soilco2.O2),
+        # CLM5BGC transports every pool but coarse woody debris implicitly
+        @name(clm5bgc_soil.c_litter_metabolic),
+        @name(clm5bgc_soil.c_litter_cellulose),
+        @name(clm5bgc_soil.c_litter_lignin),
+        @name(clm5bgc_soil.c_soil_active),
+        @name(clm5bgc_soil.c_soil_slow),
+        @name(clm5bgc_soil.c_soil_passive),
     )
     explicit_vars = (
         @name(soil.∫F_vol_liq_water_dt),
         @name(soil.∫F_e_dt),
         @name(soilco2.SOC),
+        @name(clm5bgc_soil.c_cwd),
+        @name(clm5bgc_soil.c_truncation),
         @name(soil.θ_i),
         @name(canopy.hydraulics.ϑ_l),
         @name(snow.S),

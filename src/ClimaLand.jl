@@ -23,6 +23,7 @@ using .Domains
 
 include("shared_utilities/checkpoints.jl")
 include("shared_utilities/utils.jl")
+include("shared_utilities/temporal_modes.jl")
 include("shared_utilities/models.jl")
 include("shared_utilities/drivers.jl")
 include("shared_utilities/perturbed_drivers.jl")

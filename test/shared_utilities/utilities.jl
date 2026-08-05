@@ -452,3 +452,33 @@ end
         "Checking NaNs in var3",
     ) ClimaLand.call_count_nans_state(Y, mask = mask_ones)
 end
+
+@testset "Shared temporal modes" begin
+    @test LegacyDaily <: AbstractTemporalMode
+    @test ContinuousRate <: AbstractTemporalMode
+    @test isbitstype(LegacyDaily) && isbitstype(ContinuousRate)
+
+    # Singletons must broadcast as scalars so that a broadcast over state
+    # passes the mode through untouched rather than iterating it.
+    xs = [1.0, 2.0, 3.0]
+    dispatched(x, ::AbstractTemporalMode) = x
+    for mode in (LegacyDaily(), ContinuousRate())
+        @test Base.broadcastable(mode) === tuple(mode)
+        @test dispatched.(xs, mode) == xs
+    end
+
+    # Exported from the top-level module, so selecting a mode does not require
+    # reaching into an unrelated model's namespace.
+    for name in (:AbstractTemporalMode, :LegacyDaily, :ContinuousRate)
+        @test name in names(ClimaLand)
+    end
+
+    # The expand step of expand-contract: the three model-local definitions are
+    # still their own types and are not yet subtypes of the shared one.
+    CASA = ClimaLand.Vegetation.CASA
+    MIMICS = ClimaLand.Soil.Biogeochemistry.MIMICS
+    CORPSE = ClimaLand.Soil.Biogeochemistry.CORPSE
+    @test CASA.LegacyDaily !== LegacyDaily
+    @test MIMICS.LegacyDaily !== LegacyDaily
+    @test CORPSE.LegacyDaily !== LegacyDaily
+end
