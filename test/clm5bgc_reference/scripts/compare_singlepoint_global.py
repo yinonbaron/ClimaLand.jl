@@ -36,8 +36,14 @@ import numpy as np
 import netCDF4 as nc
 
 FORCING = ["RAIN", "SNOW", "TBOT", "QBOT", "WIND", "FSDS", "FLDS", "PBOT"]
-LAND = ["TSOI", "H2OSOI", "SOILLIQ", "T_SCALAR", "W_SCALAR", "O_SCALAR",
-        "SOIL1C_vr", "LITR1C_vr", "HR_vr"]
+SOIL_STATE = ["TSOI", "H2OSOI", "SOILLIQ", "SOILICE"]
+RATE_MODIFIERS = ["T_SCALAR", "W_SCALAR", "O_SCALAR"]
+DECOMP_POOLS = [
+    f"{pool}{element}_vr"
+    for element in ("C", "N")
+    for pool in ("LITR1", "LITR2", "LITR3", "CWD", "SOIL1", "SOIL2", "SOIL3")
+]
+LAND = SOIL_STATE + RATE_MODIFIERS + DECOMP_POOLS + ["HR_vr"]
 
 
 def tape_files(rundir, case):
@@ -102,8 +108,8 @@ def site_indices(files, j, i, single_point=False):
     return idx
 
 
-def select_cell(data, dims, idx):
-    """Reduce a tape variable to (time,) or (time, lev) at the site."""
+def select_cell_with_dims(data, dims, idx):
+    """Reduce a tape variable to the site and retain its remaining axes."""
     selected = data
     selected_dims = list(dims)
     found = False
@@ -113,7 +119,12 @@ def select_cell(data, dims, idx):
             selected = np.take(selected, index, axis=axis)
             selected_dims.pop(axis)
             found = True
-    return selected if found else None
+    return (selected, tuple(selected_dims)) if found else (None, None)
+
+
+def select_cell(data, dims, idx):
+    """Reduce a tape variable to (time,) or (time, lev) at the site."""
+    return select_cell_with_dims(data, dims, idx)[0]
 
 
 def compare(a, b):
@@ -123,6 +134,16 @@ def compare(a, b):
     diff = np.abs(a[good] - b[good])
     scale = np.max(np.abs(b[good]))
     return float(diff.max()), float(diff.max() / scale) if scale > 0 else 0.0
+
+
+def compare_layers(a, b, dims):
+    """Return the comparison for every layer of a vertically resolved field."""
+    lev_axis = next((i for i, name in enumerate(dims) if name.startswith("lev")), None)
+    if lev_axis is None:
+        return []
+    nlev = min(a.shape[lev_axis], b.shape[lev_axis])
+    return [compare(np.take(a, k, axis=lev_axis), np.take(b, k, axis=lev_axis))
+            for k in range(nlev)]
 
 
 def main():
@@ -163,8 +184,8 @@ def main():
             if gdata is None or pdata is None:
                 print(f"    {var:12s} not on both tapes")
                 continue
-            g = select_cell(gdata, gdims, gidx)
-            q = select_cell(pdata, pdims, pidx)
+            g, gdims_selected = select_cell_with_dims(gdata, gdims, gidx)
+            q, pdims_selected = select_cell_with_dims(pdata, pdims, pidx)
             if g is None or q is None:
                 print(f"    {var:12s} no subgrid dimension to select")
                 continue
@@ -176,6 +197,16 @@ def main():
             absd, reld = res
             tag = "identical" if absd == 0.0 else f"max |d| {absd:.6e}  rel {reld:.3e}"
             print(f"    {var:12s} {tag}")
+            if var in LAND and gdims_selected == pdims_selected:
+                for layer, layer_result in enumerate(
+                        compare_layers(q[:n], g[:n], gdims_selected), start=1):
+                    if layer_result is None:
+                        print(f"      layer {layer:02d} no comparable points")
+                        continue
+                    layer_abs, layer_rel = layer_result
+                    layer_tag = ("identical" if layer_abs == 0.0 else
+                                 f"max |d| {layer_abs:.6e}  rel {layer_rel:.3e}")
+                    print(f"      layer {layer:02d} {layer_tag}")
             if var in FORCING:
                 worst_forcing = max(worst_forcing, reld)
 

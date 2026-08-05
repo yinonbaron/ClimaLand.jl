@@ -336,7 +336,7 @@ on a 1-day global instrumented run:
 |---|---|
 | All 29 instrumented fields present | pass |
 | Coverage | finite on exactly the 17843 columns where CLM runs decomposition, matching `T_SCALAR` and `FPI_vr` exactly |
-| Pool mass closure, layers 1-6 | **0 exceedances of 5,031,726 points, for all seven carbon pools**; median relative residual 3.5e-17 |
+| Pool mass closure, layers 1-6 | **0 exceedances of 5,031,726 points, for all seven carbon and all seven nitrogen pools**; median carbon relative residual 3.5e-17 |
 | Pool mass closure, layers 7-20 | worst absolute residual 1.8e-02 gC/m³, i.e. 2e-07 of the pool |
 | Mineral N input | depth integral reconciles against `NDEP_TO_SMINN`, `FERT_TO_SMINN` and `FFIX_TO_SMINN` through CLM's own published profiles |
 | `SOILPSI` is `soilpsi` | clamped to [-15, 0] MPa, and distinct from `SMP` |

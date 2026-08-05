@@ -10,7 +10,7 @@ quantity CLM computes by a different route.
 
   1. present and covered    every instrumented field exists, and is finite on
                             exactly the columns CLM computes decomposition on
-  2. pool mass closure      over one timestep, the change in each pool equals
+  2. pool mass closure      over one timestep, the change in each C and N pool equals
                             transported + direct inputs, plus the cascade
                             transfers in, minus transfers and respiration out,
                             plus the transport tendency. This is the strongest
@@ -68,7 +68,21 @@ CASCADE = [
     ("CWD", "LITR3", None, "CWDC_TO_LITR3C_vr"),
 ]
 
+N_CASCADE = [
+    ("LITR1", "SOIL1", "SMINN_TO_SOIL1N_L1_vr", "LITR1N_TO_SOIL1N_vr"),
+    ("LITR2", "SOIL1", "SMINN_TO_SOIL1N_L2_vr", "LITR2N_TO_SOIL1N_vr"),
+    ("LITR3", "SOIL2", "SMINN_TO_SOIL2N_L3_vr", "LITR3N_TO_SOIL2N_vr"),
+    ("SOIL1", "SOIL2", "SMINN_TO_SOIL2N_S1_vr", "SOIL1N_TO_SOIL2N_vr"),
+    ("SOIL1", "SOIL3", "SMINN_TO_SOIL3N_S1_vr", "SOIL1N_TO_SOIL3N_vr"),
+    ("SOIL2", "SOIL1", "SMINN_TO_SOIL1N_S2_vr", "SOIL2N_TO_SOIL1N_vr"),
+    ("SOIL2", "SOIL3", "SMINN_TO_SOIL3N_S2_vr", "SOIL2N_TO_SOIL3N_vr"),
+    ("SOIL3", "SOIL1", "SMINN_TO_SOIL1N_S3_vr", "SOIL3N_TO_SOIL1N_vr"),
+    ("CWD", "LITR2", None, "CWDN_TO_LITR2N_vr"),
+    ("CWD", "LITR3", None, "CWDN_TO_LITR3N_vr"),
+]
+
 TRANSPORT = {p: f"{p}C_TNDNCY_VERT_TRANS" for p in POOLS if p != "CWD"}
+N_TRANSPORT = {p: f"{p}N_TNDNCY_VERT_TRANS" for p in POOLS if p != "CWD"}
 
 REL_TOL = 1e-9
 CCRIT = 1e-8            # SoilBiogeochemPrecisionControlMod.F90:48, gC/m^3
@@ -130,6 +144,14 @@ class Tape:
             return a
         return np.take(a, range(nlev), axis=lev_axis)
 
+    def release(self, *variables):
+        """Release cached global fields once a check no longer needs them."""
+        for variable in variables:
+            self._cache.pop(variable, None)
+
+    def clear_cache(self):
+        self._cache.clear()
+
 
 def dz_decomp(soil_params, nlev):
     """
@@ -176,11 +198,15 @@ def main():
     # The pools themselves are NOT: they are read from the restart on every
     # column, including lake and urban ones where no decomposition happens.
     active = np.isfinite(tape.layers("T_SCALAR", nlev))
-    for pool in POOLS:
-        a = tape.layers(f"{pool}C_EXT_TRANSP_vr", nlev)
-        b = tape.layers(f"{pool}C_EXT_DIRECT_vr", nlev)
-        ok = np.all(np.isfinite(a[active])) and np.all(np.isfinite(b[active]))
-        rep.check(f"{pool} C inputs cover every decomposing column and layer", ok)
+    for element in ("C", "N"):
+        for pool in POOLS:
+            transported = f"{pool}{element}_EXT_TRANSP_vr"
+            direct = f"{pool}{element}_EXT_DIRECT_vr"
+            a = tape.layers(transported, nlev)
+            b = tape.layers(direct, nlev)
+            ok = np.all(np.isfinite(a[active])) and np.all(np.isfinite(b[active]))
+            rep.check(f"{pool} {element} inputs cover every decomposing column and layer", ok)
+            tape.release(transported, direct)
 
     print("2. pool mass closure over one timestep")
     dt = args.dtime
@@ -221,18 +247,77 @@ def main():
                   f"{n_bad} exceedances, worst |residual| {worst_abs:.3e} gC/m^3"
                   f" = {worst_abs / scale:.2e} of the pool")
 
-    print("3. the two paths are genuinely different arrays")
-    same = 0
-    for pool in POOLS:
-        a = tape.layers(f"{pool}C_EXT_TRANSP_vr", nlev)
-        b = tape.layers(f"{pool}C_EXT_DIRECT_vr", nlev)
-        good = np.isfinite(a) & np.isfinite(b)
-        if good.any() and np.array_equal(a[good], b[good]):
-            same += 1
-    rep.check("transported and direct differ for at least one pool", same < len(POOLS),
-              f"{same} of {len(POOLS)} pools have identical paths")
+        tape.release(
+            f"{pool}C_vr", f"{pool}C_EXT_TRANSP_vr", f"{pool}C_EXT_DIRECT_vr",
+            *([TRANSPORT[pool]] if pool in TRANSPORT else []),
+        )
 
-    print("4. mineral N input reconciles against published deposition and fixation")
+    # C and N cascade fields are disjoint. Dropping the C cache keeps the
+    # global one-day validation bounded while retaining the active-column mask.
+    tape.clear_cache()
+
+    print("3. nitrogen-pool mass closure over one timestep")
+    for pool in POOLS:
+        state = tape.layers(f"{pool}N_vr", nlev)
+        d_state = np.diff(state, axis=0)
+
+        rate = tape.layers(f"{pool}N_EXT_TRANSP_vr", nlev)[1:] \
+            + tape.layers(f"{pool}N_EXT_DIRECT_vr", nlev)[1:]
+        for donor, receiver, mineral, transfer in N_CASCADE:
+            if donor == pool:
+                rate = rate - tape.layers(transfer, nlev)[1:]
+            if receiver == pool:
+                rate = rate + tape.layers(transfer, nlev)[1:]
+                if mineral is not None:
+                    rate = rate + tape.layers(mineral, nlev)[1:]
+        if pool in N_TRANSPORT and tape.has(N_TRANSPORT[pool]):
+            rate = rate + tape.layers(N_TRANSPORT[pool], nlev)[1:]
+
+        residual = np.abs(d_state - rate * dt)
+        local = np.maximum(np.abs(state[1:]), np.abs(state[:-1]))
+        tol = REL_TOL * local + CCRIT
+        good = np.isfinite(residual) & np.isfinite(local)
+
+        shallow = good.copy()
+        shallow[:, SHALLOWEST_BEDROCK_LAYER:, :] = False
+        rep.check(f"{pool} N closes above layer {SHALLOWEST_BEDROCK_LAYER + 1}",
+                  not np.any(residual[shallow] > tol[shallow]),
+                  f"{int(np.sum(residual[shallow] > tol[shallow]))} exceedances"
+                  f" of {int(shallow.sum())} points")
+
+        deep = good & ~shallow
+        n_bad = int(np.sum(residual[deep] > tol[deep]))
+        worst_abs = float(residual[deep].max()) if deep.any() else 0.0
+        scale = float(np.nanmax(np.abs(state))) or 1.0
+        rep.check(f"{pool} N deep residuals are negligible against the pool",
+                  worst_abs / scale < DEEP_REL_BOUND,
+                  f"{n_bad} exceedances, worst |residual| {worst_abs:.3e} gN/m^3"
+                  f" = {worst_abs / scale:.2e} of the pool")
+
+        tape.release(
+            f"{pool}N_vr", f"{pool}N_EXT_TRANSP_vr", f"{pool}N_EXT_DIRECT_vr",
+            *([N_TRANSPORT[pool]] if pool in N_TRANSPORT else []),
+        )
+
+    tape.clear_cache()
+
+    print("4. the two paths are genuinely different arrays")
+    for element in ("C", "N"):
+        same = 0
+        for pool in POOLS:
+            transported = f"{pool}{element}_EXT_TRANSP_vr"
+            direct = f"{pool}{element}_EXT_DIRECT_vr"
+            a = tape.layers(transported, nlev)
+            b = tape.layers(direct, nlev)
+            good = np.isfinite(a) & np.isfinite(b)
+            if good.any() and np.array_equal(a[good], b[good]):
+                same += 1
+            tape.release(transported, direct)
+        rep.check(f"{element} transported and direct differ for at least one pool",
+                  same < len(POOLS),
+                  f"{same} of {len(POOLS)} pools have identical paths")
+
+    print("5. mineral N input reconciles against published deposition and fixation")
     dz = dz_decomp(args.soil_params, nlev).reshape(1, -1, 1)
     # FERT is the crop half of the external mineral N input; leaving it out is
     # exactly the kind of missing term this check exists to catch. Soybean
@@ -262,7 +347,7 @@ def main():
         rep.check("published deposition and fixation fields available", False,
                   f"need {needed}")
 
-    print("5. SOILPSI is the matric potential that drives W_SCALAR")
+    print("6. SOILPSI is the matric potential that drives W_SCALAR")
     if tape.has("SOILPSI"):
         psi, _ = tape.get("SOILPSI")
         finite = psi[np.isfinite(psi)]

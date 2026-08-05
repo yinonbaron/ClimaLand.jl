@@ -130,6 +130,16 @@ class ReferenceToolTests(unittest.TestCase):
             [1, 5],
         )
 
+    def test_comparison_reports_each_vertical_layer(self):
+        a = np.arange(12).reshape(2, 3, 2)
+        b = a.copy()
+        b[:, 1, :] += 2
+        layers = compare.compare_layers(a, b, ("time", "levsoi", "column"))
+        self.assertEqual(len(layers), 3)
+        self.assertEqual(layers[0], (0.0, 0.0))
+        self.assertGreater(layers[1][0], 0)
+        self.assertEqual(layers[2], (0.0, 0.0))
+
     def test_carbon_closure_detects_a_missing_input(self):
         good = validation.carbon_mass_closure([self.source], 1800)
         self.assertTrue(all(result[0] == 0 for result in good.values()))
