@@ -94,7 +94,12 @@ function trajectory_tolerance(tolerances, variable)
     return tolerance
 end
 
-function validate_trajectory_exceptions(reference, exception_steps, nsteps)
+function validate_trajectory_exceptions(
+    reference,
+    exception_steps,
+    nsteps,
+    variables,
+)
     skipped_steps = Set{Int}()
     for (name, exception) in pairs(exception_steps)
         for property in (:step, :variable, :minimum_increment_change)
@@ -113,6 +118,11 @@ function validate_trajectory_exceptions(reference, exception_steps, nsteps)
         exception.minimum_increment_change > 0 || throw(
             ArgumentError(
                 "trajectory exception `$name` must have a positive `minimum_increment_change`",
+            ),
+        )
+        exception.variable in variables || throw(
+            ArgumentError(
+                "trajectory exception `$name` names non-prognostic variable `$(exception.variable)`",
             ),
         )
         snapshots = trajectory_entry(reference, exception.variable)
@@ -191,8 +201,12 @@ function test_driven_trajectory(
     isempty(variables) &&
         throw(ArgumentError("the model has no prognostic variables"))
     nsteps = length(times)
-    skipped_steps =
-        validate_trajectory_exceptions(reference, exception_steps, nsteps)
+    skipped_steps = validate_trajectory_exceptions(
+        reference,
+        exception_steps,
+        nsteps,
+        variables,
+    )
 
     metrics = Dict{Symbol, Any}()
     for variable in variables

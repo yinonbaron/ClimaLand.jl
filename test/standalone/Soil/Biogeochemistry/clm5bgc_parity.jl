@@ -5,6 +5,7 @@ import ClimaCore.MatrixFields
 import ClimaLand
 import ClimaTimeSteppers as CTS
 import NCDatasets
+import SHA
 import StaticArrays
 ClimaComms.@import_required_backends
 
@@ -139,7 +140,23 @@ const CONTINUOUS_FIELD_TOLERANCES = Dict(
     :c_soil_passive => 2e-5,
     :c_truncation => 0.0,
 )
-const RESPIRATION_TOLERANCE = 1e-14
+const MODE_RESPIRATION_TOLERANCES =
+    Dict(ClimaLand.LegacyDaily => 1e-14, ClimaLand.ContinuousRate => 1e-14)
+
+function verify_fixture_checksums()
+    manifest = joinpath(FIXTURE_DIRECTORY, "SHA256SUMS")
+    for line in eachline(manifest)
+        isempty(strip(line)) && continue
+        expected, filename = split(strip(line); limit = 2)
+        path = joinpath(FIXTURE_DIRECTORY, strip(filename))
+        isfile(path) || error("carbon parity fixture is missing: $filename")
+        actual = bytes2hex(SHA.sha256(read(path)))
+        actual == expected || error(
+            "carbon parity fixture checksum mismatch for $filename: expected $expected, found $actual",
+        )
+    end
+    return true
+end
 
 mutable struct FixtureCursor
     step::Int
@@ -244,6 +261,14 @@ function load_carbon_fixture(site)
     history = NCDatasets.NCDataset(driver_path)
     restart = NCDatasets.NCDataset(initial_path)
     try
+        history.attrib["fixture_site"] == String(site) ||
+            error("history fixture site does not match $site")
+        restart.attrib["fixture_site"] == String(site) ||
+            error("restart fixture site does not match $site")
+        history.attrib["fixture_source_kind"] == "history" ||
+            error("driver fixture does not identify history as its source")
+        restart.attrib["fixture_source_kind"] == "restart" ||
+            error("initial fixture does not identify a restart as its source")
         nsteps = history.dim["time"]
         dt = 1800.0
         times = collect(0.0:dt:(nsteps * dt))
@@ -276,14 +301,14 @@ function load_carbon_fixture(site)
         initial_state = Dict{Symbol, Any}()
         reference = Dict{Symbol, Any}()
         for (variable, clm_name) in zip(POOL_VARIABLES, CLM_POOL_NAMES)
+            restart_pool = restart[lowercase(clm_name) * "c_vr"]
+            Base.nonmissingtype(eltype(restart_pool)) == Float64 || error(
+                "restart pool $clm_name is not stored at full Float64 precision",
+            )
             initial =
                 reverse(
                     Float64.(
-                        NCDatasets.nomissing(
-                            Array(
-                                restart[lowercase(clm_name) * "c_vr"][1:20, 1],
-                            ),
-                        ),
+                        NCDatasets.nomissing(Array(restart_pool[1:20, 1])),
                     ),
                 ) ./ 1000
             trajectory = layer_time(history, clm_name * "C_vr", 20) ./ 1000
@@ -398,6 +423,7 @@ function respiration_metrics(actual, expected)
 end
 
 @testset "CLM5BGC four-site carbon-only parity" begin
+    @test verify_fixture_checksums()
     for site in FIXTURE_SITES
         fixture = load_carbon_fixture(site)
         parameters = CLM5BGC.CLM5BGCSoilModelParameters{Float64}()
@@ -438,7 +464,8 @@ end
             respiration =
                 respiration_metrics(actual_respiration, fixture.respiration)
             @info "CLM5BGC carbon-only parity" site mode metrics respiration
-            @test respiration.maximum_absolute_error <= RESPIRATION_TOLERANCE
+            @test respiration.maximum_absolute_error <=
+                  MODE_RESPIRATION_TOLERANCES[typeof(mode)]
         end
     end
 end

@@ -70,7 +70,7 @@ const CLM5BGC = ClimaLand.Soil.Biogeochemistry.CLM5BGC
     @test metrics.c_litter_metabolic.compared_steps == 4
     @test all(
         variable == :c_litter_metabolic ||
-            iszero(metrics[variable].maximum_absolute_error) for
+        iszero(metrics[variable].maximum_absolute_error) for
         variable in variables
     )
 
@@ -85,5 +85,22 @@ const CLM5BGC = ClimaLand.Soil.Biogeochemistry.CLM5BGC
         reference,
         tolerances;
         exception_steps = (not_a_discontinuity = continuous_step,),
+    )
+
+    non_prognostic_step = (
+        step = 4,
+        variable = :diagnostic_flux,
+        minimum_increment_change = FT(1.5),
+    )
+    reference_with_diagnostic = merge(
+        reference,
+        (diagnostic_flux = map(value -> fill(value, 3), expected_metabolic),),
+    )
+    @test_throws ArgumentError test_driven_trajectory(
+        model,
+        trajectory_drivers,
+        reference_with_diagnostic,
+        tolerances;
+        exception_steps = (not_prognostic = non_prognostic_step,),
     )
 end

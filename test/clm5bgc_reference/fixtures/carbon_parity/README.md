@@ -5,13 +5,18 @@ natural-vegetation soil column at each reference site, plus the matching
 full-precision restart pools at 0021-01-01 00:00:00. They were extracted from
 the completed `CLM5BGCREF_f19_prod` run with
 `scripts/extract_carbon_fixtures.py`; they are not a copy of the full driver
-tape.
+tape. The regression test verifies the files against `SHA256SUMS` before
+opening them and requires every initial pool variable to retain its restart's
+Float64 storage type.
 
-The parity test compares all seven carbon pools and layerwise heterotrophic
-respiration at every record. It also uses the recorded temperature, matric
-potential, anoxia, FPI, separate transported/direct carbon inputs, and
-`SOM_DIFFUS_COEF` as prescribed drivers. Soil texture and bedrock-layer values
-come from the reference parameter bundle and are pinned in the test.
+The parity test compares all seven carbon pools through the shared
+driven-trajectory seam and checks layerwise heterotrophic respiration at every
+record. Respiration is checked alongside the seam because it is diagnostic,
+while the seam is deliberately restricted to prognostic state. The test also
+uses the recorded temperature, matric potential, anoxia, FPI, separate
+transported/direct carbon inputs, and `SOM_DIFFUS_COEF` as prescribed drivers.
+Soil texture and bedrock-layer values come from the reference parameter bundle
+and are pinned in the test.
 
 ## Measured criteria
 
@@ -39,13 +44,13 @@ the same scale as four timesteps of the measured cascade-flux residual; this
 is the independent Julia/Fortran arithmetic path and CLM operator ordering,
 not a widened forcing tolerance.
 
-Continuous mode deliberately has separate criteria. Its non-bedrock sites
-remain within 3e-10 kg C m⁻³. The larger boreal difference occurs with zero
-respiration and therefore isolates transport: CLM's Legacy sequence moves any
-post-solve carbon below `nbedrock` back into the deepest transporting layer,
-whereas the continuous face-flux tendency has no corresponding post-step
-state map. That known temporal-mode distinction reaches 1.32e-5 kg C m⁻³ in
-the passive pool over this four-step window.
+Continuous mode deliberately has separate pool and respiration criteria. Its
+non-bedrock sites remain within 3e-10 kg C m⁻³. The larger boreal difference
+occurs with zero respiration and therefore isolates transport: CLM's Legacy
+sequence moves any post-solve carbon below `nbedrock` back into the deepest
+transporting layer, whereas the continuous face-flux tendency has no
+corresponding post-step state map. That known temporal-mode distinction reaches
+1.32e-5 kg C m⁻³ in the passive pool over this four-step window.
 
 SHA-256:
 
