@@ -1,0 +1,37 @@
+!------------------------------------------------------------------------
+! CLM5BGC reference, stock fields at timestep frequency (issue #68).
+!
+! Branch from the 20-year CLM5REF_BgcCrop_f19 spinup at 0021-01-01. No
+! finidat / use_init_interp: on a branch the state comes from the restart.
+!
+! The default h0 field set is deliberately KEPT (hist_empty_htapes is not set),
+! because for BGC it already carries the published column totals that the
+! instrumented aggregates in #70 are closed against.
+!------------------------------------------------------------------------
+
+hist_nhtfrq = 0, 1, 1, -24
+hist_mfilt  = 1, 48, 48, 1
+hist_dov2xy = .true., .false., .false., .false.
+hist_ndens  = 2, 1, 1, 1
+hist_avgflag_pertape = ' ', 'A', 'I', 'A'
+
+hist_fincl2 = 'LITR1C_vr', 'LITR2C_vr', 'LITR3C_vr', 'CWDC_vr',
+              'SOIL1C_vr', 'SOIL2C_vr', 'SOIL3C_vr',
+              'LITR1N_vr', 'LITR2N_vr', 'LITR3N_vr', 'CWDN_vr',
+              'SOIL1N_vr', 'SOIL2N_vr', 'SOIL3N_vr',
+              'SMINN_vr', 'SMIN_NO3_vr', 'SMIN_NH4_vr',
+              'T_SCALAR', 'W_SCALAR', 'O_SCALAR',
+              'HR_vr', 'HR', 'SOILC_vr', 'SOILN_vr',
+              'POTENTIAL_IMMOB', 'ACTUAL_IMMOB', 'GROSS_NMIN', 'NET_NMIN',
+              'F_NIT', 'F_DENIT', 'PLANT_NDEMAND', 'SMINN_TO_PLANT',
+              'SUPPLEMENT_TO_SMINN', 'NDEP_TO_SMINN', 'FFIX_TO_SMINN',
+              'TOTSOMC', 'TOTSOMN', 'TOTLITC', 'TOTLITN', 'CWDC', 'CWDN',
+              'LITFALL', 'LITTERC_LOSS', 'SOMC_FIRE', 'COL_FIRE_CLOSS',
+              'SOM_C_LEACHED', 'FPI', 'NFIX',
+              'TSOI', 'H2OSOI', 'SOILLIQ', 'SOILICE', 'SMP',
+              'QDRAI', 'QDRAI_PERCH', 'QOVER', 'QINFL', 'QCHARGE',
+              'RAIN', 'SNOW', 'TBOT', 'QBOT', 'WIND', 'FSDS', 'FLDS', 'PBOT'
+
+hist_fincl3 = 'SOIL1C_vr', 'LITR1C_vr', 'TSOI', 'HR_vr', 'HR', 'T_SCALAR'
+
+hist_fincl4 = 'SOIL1C_vr', 'LITR1C_vr', 'TSOI', 'HR_vr', 'HR', 'T_SCALAR'
