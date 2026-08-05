@@ -182,6 +182,7 @@ end
     )
     @test drivers.anoxia(FT(-1), FT(0)) == one(FT)
     @test drivers.immobilization_fraction(FT(-1), FT(0)) == one(FT)
+    @test isnothing(drivers.soil_organic_matter_diffusivity)
 
     # The two input paths are carried separately, per pool, and never summed.
     transported = drivers.transported_carbon_input(FT(-1), FT(0))
@@ -195,6 +196,19 @@ end
     @test :transported_nitrogen_input in fieldnames(typeof(drivers))
     @test :direct_nitrogen_input in fieldnames(typeof(drivers))
     @test CLM5BGC.N_POOLS == length(CLM5BGC.POOL_NAMES) == 7
+
+    prescribed_diffusivity = (z, t) -> abs(z) * FT(1e-8)
+    prescribed_drivers = CLM5BGC.PrescribedDrivers(;
+        soil_temperature = (z, t) -> FT(280),
+        soil_matric_potential = (z, t) -> FT(-0.1),
+        soil_organic_matter_diffusivity = prescribed_diffusivity,
+    )
+    prescribed_model = clm5bgc_test_model(FT; drivers = prescribed_drivers)
+    @test CLM5BGC.driven_layer_diffusivity(prescribed_model, zero(FT)) ≈
+          prescribed_diffusivity.(
+        -prescribed_model.geometry.node_depth,
+        zero(FT),
+    )
 end
 
 @testset "CLM5BGC standalone model" begin

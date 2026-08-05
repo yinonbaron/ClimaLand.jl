@@ -206,10 +206,14 @@ Per-layer drivers take `(z, t)` with `z` the layer centre depth in meters
   respired fraction and the path split out of the active soil pool, so a
   driven comparison must supply the reference's own texture rather than the
   placeholder default.
+- `soil_organic_matter_diffusivity` optionally prescribes CLM's per-layer
+  `SOM_DIFFUS_COEF` (m² s⁻¹). Reference tapes carry this derived coefficient but
+  not the active-layer history needed to reconstruct it. When it is absent,
+  diffusivity is derived from the two active-layer drivers below.
 - `active_layer_thickness` and `previous_year_maximum_active_layer_thickness`
   (m, positive) select where cryoturbation applies.
 """
-Base.@kwdef struct PrescribedDrivers{T, P, O, F, S, TC, DC, TN, DN, A, MA}
+Base.@kwdef struct PrescribedDrivers{T, P, O, F, S, TC, DC, TN, DN, D, A, MA}
     soil_temperature::T
     soil_matric_potential::P
     anoxia::O = unity_anoxia
@@ -219,6 +223,7 @@ Base.@kwdef struct PrescribedDrivers{T, P, O, F, S, TC, DC, TN, DN, A, MA}
     direct_carbon_input::DC = no_pool_input
     transported_nitrogen_input::TN = no_pool_input
     direct_nitrogen_input::DN = no_pool_input
+    soil_organic_matter_diffusivity::D = nothing
     active_layer_thickness::A = no_active_layer
     previous_year_maximum_active_layer_thickness::MA = no_active_layer
 end
@@ -726,7 +731,7 @@ Two transitions depend on soil texture: the respired fraction and the path
 split out of the active soil pool both follow from `cellsand`, which is why
 `sand_fraction` is an argument rather than a parameter.
 """
-@inline function decomposition_cascade(
+function decomposition_cascade(
     parameters::CLM5BGCSoilModelParameters{FT},
     sand_fraction,
 ) where {FT}
@@ -1085,6 +1090,33 @@ function layer_diffusivity(
 end
 
 """
+    driven_layer_diffusivity(model, t)
+
+Return the per-layer diffusivity used by both temporal modes. A prescribed
+`SOM_DIFFUS_COEF` takes precedence over the active-layer parameterization and
+is sampled at CLM's layer nodes, including its one ghost node.
+"""
+function driven_layer_diffusivity(model::CLM5BGCSoilModel{FT}, t) where {FT}
+    parameters = model.parameters
+    geometry = model.geometry
+    prescribed = model.drivers.soil_organic_matter_diffusivity
+    if isnothing(prescribed)
+        return layer_diffusivity(
+            parameters,
+            geometry,
+            model.drivers.active_layer_thickness(t),
+            model.drivers.previous_year_maximum_active_layer_thickness(t),
+        )
+    end
+
+    floor_value = parameters.diffusivity_floor
+    return map(geometry.node_depth) do depth
+        value = FT(prescribed(-depth, t))
+        abs(value) < floor_value ? floor_value : value
+    end
+end
+
+"""
     interface_coefficients(parameters, geometry, diffusivity)
 
 Assemble the two interface coefficients of each row of CLM's tridiagonal
@@ -1274,7 +1306,6 @@ that pool's increment over the step, or `nothing` for no source. Passing
 function make_transport_step(model::CLM5BGCSoilModel{FT}) where {FT}
     geometry = model.geometry
     parameters = model.parameters
-    drivers = model.drivers
     name = ClimaLand.name(model)
     n = length(geometry)
     workspace = transport_workspace(FT, n)
@@ -1283,12 +1314,7 @@ function make_transport_step(model::CLM5BGCSoilModel{FT}) where {FT}
 
     function transport!(Y, p, t, dt, source = nothing)
         state = getproperty(Y, name)
-        diffusivity = layer_diffusivity(
-            parameters,
-            geometry,
-            drivers.active_layer_thickness(t),
-            drivers.previous_year_maximum_active_layer_thickness(t),
-        )
+        diffusivity = driven_layer_diffusivity(model, t)
         above, below = interface_coefficients(parameters, geometry, diffusivity)
         for (index, pool) in enumerate(POOL_NAMES)
             data = column_matrix(getproperty(state, Symbol(:c_, pool)))
@@ -1343,12 +1369,7 @@ function update_interface_diffusivity!(
     t,
 ) where {FT}
     cache = getproperty(p, ClimaLand.name(model))
-    diffusivity = layer_diffusivity(
-        model.parameters,
-        model.geometry,
-        model.drivers.active_layer_thickness(t),
-        model.drivers.previous_year_maximum_active_layer_thickness(t),
-    )
+    diffusivity = driven_layer_diffusivity(model, t)
     faces = interface_diffusivity(model.parameters, model.geometry, diffusivity)
     data = column_matrix(cache.face_diffusivity)
     for column in axes(data, 2)

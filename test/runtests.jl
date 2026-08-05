@@ -82,6 +82,9 @@ end
 @safetestset "CLM5BGC biogeochemistry kernels" begin
     include("standalone/Soil/Biogeochemistry/clm5bgc.jl")
 end
+@safetestset "CLM5BGC carbon-only parity" begin
+    include("standalone/Soil/Biogeochemistry/clm5bgc_parity.jl")
+end
 @safetestset "Biogeochemical testbed reference harness" begin
     include("testbed_validation/runtests.jl")
 end

@@ -412,8 +412,8 @@ $CLM5BGC_PYTHON scripts/extract_carbon_fixtures.py \
   --rundir $CESM_SCRATCH/CLM5BGCREF_f19_prod/run \
   --case CLM5BGCREF_f19_prod \
   --sites $CLM5REF_ROOT/scripts/sites.json \
-  --restart $CESM_SCRATCH/CLM5BGCREF_f19_prod/run/CLM5REF_BgcCrop_f19.clm2.r.0021-01-01-00000.nc \
-  --out fixtures --steps 4
+  --restart $CESM_SCRATCH/CLM5REF_BgcCrop_f19/run/CLM5REF_BgcCrop_f19.clm2.r.0021-01-01-00000.nc \
+  --out fixtures/carbon_parity --steps 4
 ```
 
 Each site receives a four-timestep carbon driver file and a double-precision
@@ -422,7 +422,9 @@ and `FSDS` are reduced to the site's 1×1 latitude/longitude cell. The selected
 fields cover the seven carbon pools, both external-input paths, cascade and
 transport fluxes, rate modifiers, soil and hydrologic drivers, and echoed
 atmospheric forcing. The `--steps` bound is restricted to 1–48 so the fixture
-cannot accidentally become a production-tape copy.
+cannot accidentally become a production-tape copy. The checked-in extraction,
+its hashes, and the measured per-field criteria are documented in
+`fixtures/carbon_parity/README.md`.
 
 Run the synthetic tooling tests with:
 

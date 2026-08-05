@@ -180,6 +180,12 @@ the previous year's maximum thaw depth:
 | Active layer > 2 m | Bioturbation, 1 cm² yr⁻¹, constant |
 | Never thaws | No mixing |
 
+A reference replay can instead prescribe CLM's derived per-layer
+`SOM_DIFFUS_COEF` directly. The production tape records that coefficient but
+does not record the active-layer history needed to reconstruct it; prescribing
+the coefficient therefore preserves the same operator without inventing a
+thaw history. Coupled runs continue to use the active-layer formulation above.
+
 Layers below bedrock do not mix, and every value is floored at 1e-30. The floor
 is not cosmetic: it is what keeps the harmonic mean well defined everywhere
 rather than falling through to an arithmetic fallback.
@@ -223,8 +229,9 @@ it is a design decision rather than a detail.
 [`PrescribedDrivers`](@ref
 ClimaLand.Soil.Biogeochemistry.CLM5BGC.PrescribedDrivers) carries soil
 temperature, `soilpsi`, the anoxia modifier, the fraction of potential
-immobilization (FPI), the active layer thicknesses that select where
-cryoturbation applies, and the external carbon and nitrogen inputs.
+immobilization (FPI), either the recorded soil-organic-matter diffusivity or the
+active layer thicknesses that select where cryoturbation applies, and the
+external carbon and nitrogen inputs.
 
 The inputs are carried on **two arrays per element, split by code path rather
 than by source process**, and the two are never summed:
