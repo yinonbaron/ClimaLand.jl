@@ -136,7 +136,7 @@ equal-and-opposite between plant and soil tendencies.
 
 ## Temporal formulations
 
-`CASAPlantModel` has two compile-time temporal modes. The default,
+`CASAPlantModel` has three compile-time temporal modes. The default,
 `temporal_mode = LegacyDaily()`, preserves the reference testbed map. It
 computes carbon and nitrogen deltas from the state at the beginning of the
 day, applies the plant-carbon update first, updates tissue nitrogen only when
@@ -152,6 +152,24 @@ timestep or a multistage solver reevaluates a map that was defined to run once
 per day and therefore does not retain archive semantics. The legacy bounds are
 part of parity, not a general positivity treatment; when activated they can
 discard mass just as the pinned source does.
+
+`temporal_mode = FixedInterval(interval_seconds)` applies the same ordered
+transition over one declared interval. Use one Forward Euler step with
+`dt == interval_seconds`; a multistage method or a different timestep would
+apply a different sequence. `FixedInterval(86400)` delegates to the exact
+`LegacyDaily` arithmetic. `FixedInterval(1800)` instead integrates GPP,
+respiration, allocation, turnover, litter production, and pool bounds over one
+half hour before the next transition is evaluated. It does not compute a daily
+map and apply 1/48 of that map.
+
+Fixed-interval drivers have daily cadence: all `PrescribedDrivers` and
+`NitrogenPrescribedDrivers` functions are sampled at the start of the current
+86400-second model day. Times 0 through 84600 seconds therefore use the same
+driver record, and the next phenology record becomes active at time 86400.
+The restart clock comes from the checkpoint time, so an intra-day restart
+selects the same held record as an uninterrupted run. Cached turnover entries
+8--10 remain rates in kg C m⁻² s⁻¹; multiply them by `interval_seconds` to
+obtain the transition mass.
 
 `temporal_mode = ContinuousRate()` selects the timestep-independent ODE. GPP,
 respiration, allocation, turnover, litter production, exudation, nutrient
@@ -189,7 +207,7 @@ model = CASA.CASAPlantModel{Float64}(;
     parameters,
     drivers,
     domain,
-    temporal_mode = CASA.LegacyDaily(),
+    temporal_mode = CASA.FixedInterval(1800.0),
 )
 Y, p, _ = initialize(model)
 
@@ -198,7 +216,7 @@ tendency! = make_exp_tendency(model)
 problem = CTS.ODEProblem(
     CTS.ClimaODEFunction((T_exp!) = tendency!),
     Y,
-    (0.0, 86400.0),
+    (0.0, 1800.0),
     p,
 )
 forward_euler = CTS.ExplicitAlgorithm(
@@ -208,12 +226,13 @@ forward_euler = CTS.ExplicitAlgorithm(
         c = zeros(Int, 1),
     ),
 )
-integrator = CTS.init(problem, forward_euler; dt = 86400.0)
+integrator = CTS.init(problem, forward_euler; dt = 1800.0)
 CTS.step!(integrator)
 ```
 
-A one-day Euler step applies the complete `LegacyDaily` map while drivers
-remain fixed. For a normal ODE solve, construct the model with
+A half-hour Euler step applies one complete `FixedInterval(1800)` transition.
+Use `LegacyDaily()` or `FixedInterval(86400)` with `dt = 86400` for the exact
+daily map. For a normal ODE solve, construct the model with
 `temporal_mode = CASA.ContinuousRate()` and select the timestep independently.
 
 ## Spatial PFT parameters and accelerators

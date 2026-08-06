@@ -16,6 +16,8 @@ CarbonOnly
 CarbonNitrogen
 AbstractTemporalMode
 LegacyDaily
+FixedInterval
+transition_interval
 ContinuousRate
 ```
 

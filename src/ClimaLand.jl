@@ -439,7 +439,12 @@ import .Canopy:
     root_water_flux_per_ground_area!
 ### Concrete types of AbstractLandModels
 ### and associated methods
+include("integrated/casa_clm5bgc_litter.jl")
+include("integrated/casa_clm5bgc.jl")
+include("integrated/casa_clm5bgc_continuous.jl")
 include("integrated/casa_biogeochemistry.jl")
+include("integrated/casa_clm5bgc_energy_hydrology.jl")
+include("integrated/casa_clm5bgc_active_layer.jl")
 include("integrated/soil_energy_hydrology_biogeochemistry.jl")
 include("integrated/pond_soil_model.jl")
 include("integrated/soil_canopy_model.jl")

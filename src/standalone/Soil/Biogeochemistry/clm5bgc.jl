@@ -35,6 +35,7 @@ export CLM5BGCSoilModel,
     pathway_respiration,
     pool_tendencies,
     precision_control!,
+    remap_initial_below_bedrock!,
     rate_modifier,
     temperature_modifier,
     temperature_normalization_factor,
@@ -509,6 +510,50 @@ ClimaLand.auxiliary_types(::CLM5BGCSoilModel{FT}) where {FT} = (
 )
 ClimaLand.auxiliary_domain_names(model::CLM5BGCSoilModel) =
     (ntuple(_ -> :subsurface, 14)..., :subsurface_face)
+
+"""
+    remap_initial_below_bedrock!(Y, model)
+
+Conservatively move initial pool mass below `model.geometry.bedrock_layer`
+into the deepest active layer and zero the excluded layers. This is an
+initialization action: litter routing and transport prevent excluded layers
+from being populated later, so it must not be repeated during cache updates.
+"""
+function remap_initial_below_bedrock!(
+    Y,
+    model::CLM5BGCSoilModel{FT},
+) where {FT}
+    geometry = model.geometry
+    bedrock = geometry.bedrock_layer
+    n = length(geometry)
+    bedrock == n && return nothing
+
+    state = getproperty(Y, ClimaLand.name(model))
+    for pool in POOL_NAMES
+        data = column_matrix(getproperty(state, Symbol(:c_, pool)))
+        for column in axes(data, 2)
+            target = n + 1 - bedrock
+            for layer in (bedrock + 1):n
+                source = n + 1 - layer
+                data[target, column] +=
+                    data[source, column] * geometry.thickness[layer] /
+                    geometry.thickness[bedrock]
+                data[source, column] = zero(FT)
+            end
+        end
+    end
+    return nothing
+end
+
+function ClimaLand.make_set_initial_cache(model::CLM5BGCSoilModel)
+    update_aux! = ClimaLand.make_update_aux(model)
+    function set_initial_cache!(p, Y, t)
+        remap_initial_below_bedrock!(Y, model)
+        update_aux!(p, Y, t)
+        return nothing
+    end
+    return set_initial_cache!
+end
 
 """
     century_temperature_response(t_celsius)
@@ -1059,10 +1104,29 @@ function layer_diffusivity(
     previous_active_layer,
 ) where {FT}
     n = length(geometry)
+    diffusivity = Vector{FT}(undef, n + 1)
+    return layer_diffusivity!(
+        diffusivity,
+        parameters,
+        geometry,
+        active_layer,
+        previous_active_layer,
+    )
+end
+
+function layer_diffusivity!(
+    diffusivity,
+    parameters::CLM5BGCSoilModelParameters{FT},
+    geometry::LayerGeometry{FT},
+    active_layer,
+    previous_active_layer,
+) where {FT}
+    n = length(geometry)
+    length(diffusivity) == n + 1 ||
+        error("layer diffusivity workspace has the wrong length.")
     bedrock = geometry.bedrock_layer
     thaw = max(FT(active_layer), FT(previous_active_layer))
     floor_value = parameters.diffusivity_floor
-    diffusivity = Vector{FT}(undef, n + 1)
     cryoturbating =
         thaw > zero(FT) && thaw <= parameters.maximum_cryoturbation_active_layer
     zero_depth = min(
@@ -1192,10 +1256,28 @@ function interface_diffusivity(
     diffusivity::AbstractVector{FT},
 ) where {FT}
     n = length(geometry)
-    above, _ = interface_coefficients(parameters, geometry, diffusivity)
     faces = zeros(FT, n + 1)
+    return interface_diffusivity!(faces, parameters, geometry, diffusivity)
+end
+
+function interface_diffusivity!(
+    faces,
+    parameters::CLM5BGCSoilModelParameters{FT},
+    geometry::LayerGeometry{FT},
+    diffusivity::AbstractVector{FT},
+) where {FT}
+    n = length(geometry)
+    length(faces) == n + 1 ||
+        error("interface diffusivity workspace has the wrong length.")
+    fill!(faces, zero(eltype(faces)))
+    harmonic(weight, near, far) =
+        (near > zero(FT) && far > zero(FT)) ?
+        one(FT) / ((one(FT) - weight) / near + weight / far) : zero(FT)
     for j in 2:n
-        faces[n + 2 - j] = above[j] * geometry.node_spacing[j]
+        weight = (zisoi(geometry, j - 1) - geometry.node_depth[j - 1]) /
+                 geometry.node_spacing[j]
+        faces[n + 2 - j] =
+            harmonic(weight, diffusivity[j], diffusivity[j - 1])
     end
     return faces
 end

@@ -1,0 +1,60 @@
+{
+  "active_layer_policy": {
+    "active_layer_calendar": "no_leap_365_day",
+    "active_layer_memory": "checkpointed_current_and_previous_year_maximum",
+    "active_layer_policy": "contiguous_surface_thaw_linear_node_crossing",
+    "bedrock_transport_policy": "exact_zero_flux_and_input",
+    "component": "clm5bgc_active_layer"
+  },
+  "annual_hybrid_evidence": {
+    "path": "/path/to/casa_clm5bgc_hybrid_annual_report.toml",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "calendar": "365_day",
+  "forcing_cycle_manifest": {
+    "path": "/path/to/native_forcing_cycle_manifest.json",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "initial_restart_bundle": {
+    "path": "/path/to/native_restart_bundle.json",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "initial_time_seconds": 0,
+  "issue": 93,
+  "model_policy": {
+    "carbon_model": "CASAPlantCLM5BGCSoilModel",
+    "fixed_interval_relation": "measured_difference",
+    "model_type": "CASAPlantEnergyHydrologyModel",
+    "numerical_acceptance": "timestep_convergence",
+    "plant_temporal_mode": "continuous_rate",
+    "soil_temporal_mode": "continuous_rate",
+    "temporal_mode": "continuous_rate"
+  },
+  "quality_criteria": {
+    "annual_budget_absolute_tolerance_kgC_m2": 1e-09,
+    "daily_budget_absolute_tolerance_kgC_m2": 1e-10,
+    "minimum_pool_tolerance_kgC_m3": -5e-11
+  },
+  "relaxation_policy": {
+    "consecutive_converged_years": 3,
+    "flux_relative_drift_threshold": 0.001,
+    "initial_years": 10,
+    "maximum_years": 100,
+    "relative_scale_floor": 1e-12,
+    "stock_relative_drift_threshold": 0.001
+  },
+  "schema": "climaland-casa-clm5bgc-relaxation-config-v1",
+  "scientific_policy": {
+    "anoxia_policy": "forcing_cycle_prescribed_anoxia",
+    "carbon_configuration": "carbon_only",
+    "forcing_repetition_policy": "identical_checksummed_365_day_cycle",
+    "nitrogen_limitation_policy": "forcing_cycle_prescribed_fpi",
+    "root_exudation_policy": "exact_zero"
+  },
+  "site_order": [
+    "temperate_freezethaw",
+    "semiarid_drydown",
+    "wet_tropical",
+    "boreal_permafrost"
+  ]
+}

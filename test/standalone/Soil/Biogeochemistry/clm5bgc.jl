@@ -642,6 +642,24 @@ end
         # that never thaws does not mix at all, down to the floor.
         deep = CLM5BGC.layer_diffusivity(parameters, geometry, FT(100), FT(100))
         @test all(deep .≈ parameters.bioturbation_diffusivity)
+        layer_workspace = similar(deep)
+        @test CLM5BGC.layer_diffusivity!(
+            layer_workspace,
+            parameters,
+            geometry,
+            FT(100),
+            FT(100),
+        ) === layer_workspace
+        @test layer_workspace == deep
+        face_workspace = similar(deep)
+        @test CLM5BGC.interface_diffusivity!(
+            face_workspace,
+            parameters,
+            geometry,
+            deep,
+        ) === face_workspace
+        @test face_workspace ==
+              CLM5BGC.interface_diffusivity(parameters, geometry, deep)
         frozen = CLM5BGC.layer_diffusivity(parameters, geometry, FT(0), FT(0))
         @test all(frozen .== parameters.diffusivity_floor)
         # The floor is applied rather than leaving a bare zero, which is what

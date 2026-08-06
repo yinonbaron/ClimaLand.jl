@@ -1,0 +1,9 @@
+{
+  "grid": "f19 (1.9x2.5), lsmlat=96, lsmlon=144",
+  "sites": {
+    "temperate_freezethaw": {"j": 69, "i": 110},
+    "semiarid_drydown": {"j": 55, "i": 1},
+    "wet_tropical": {"j": 47, "i": 120},
+    "boreal_permafrost": {"j": 82, "i": 40}
+  }
+}

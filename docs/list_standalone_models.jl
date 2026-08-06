@@ -6,6 +6,10 @@ standalone_models = [
         "Plant carbon" => [
             "CASA model" => "standalone/pages/vegetation/casa/CASA_model.md",
             "CASA-soil coupling" => "standalone/pages/vegetation/casa/CASA_soil_coupling.md",
+            "Continuous CASA-CLM5BGC coupling" =>
+                "standalone/pages/vegetation/casa/CASA_CLM5BGC_continuous.md",
+            "Native EnergyHydrology CASA-CLM5BGC coupling" =>
+                "standalone/pages/vegetation/casa/CASA_CLM5BGC_energy_hydrology.md",
         ]
         "Radiative transfer" => [
             "Beer model" => "standalone/pages/vegetation/radiative_transfer/beer_model.md",

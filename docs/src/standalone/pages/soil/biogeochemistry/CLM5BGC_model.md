@@ -40,6 +40,65 @@ Comparing interpolated profiles on ClimaLand's own discretization was rejected:
 after an interpolation step a translation error and a regridding artifact are
 indistinguishable.
 
+## CASA litter adapter
+
+`CASATurnoverSnapshot` records start-of-step leaf, wood, fine-root, and root
+exudate surface fluxes in kg C m⁻² s⁻¹. The carbon-only CLM5BGC adapter
+requires root exudate to be exactly zero; it does not reinterpret soluble
+rhizodeposition as dead litter.
+
+`CLM5BGCLitterCouplingParameters` supplies separate leaf and fine-root
+metabolic fractions and lignin fractions. Metabolic material enters LITR1.
+For the remaining structural material, the lignin fraction enters LITR3 and
+the balance enters LITR2. Wood turnover enters CWD. Leaf litter and wood use a
+CLM-compatible exponential surface profile, while fine-root litter uses the
+CASA/ClimaLand exponential root distribution. Both profiles are normalized
+over layers at or above bedrock.
+
+After `map_casa_litter!`, `CASACLM5BGCLitterAdapter.surface_flux` holds the
+seven pool fluxes in kg C m⁻² s⁻¹ and `volumetric_flux` holds the corresponding
+pool-by-layer transported inputs in kg C m⁻³ s⁻¹, in CLM's top-down layer
+order. The depth integral of every row equals its surface flux, and excluded
+layers remain zero. The adapter itself is callable as a one-column
+`transported_carbon_input`; direct input remains zero.
+
+This adapter is deliberately a host-side, one-column mapping and driver-tape
+boundary. Its arrays and callable are not a GPU field-driver implementation.
+A spatial integrated model must own backend-compatible coupling fields rather
+than silently broadcasting this adapter over a general domain.
+
+When a CLM column has shallow bedrock, model initialization conservatively
+moves any initial carbon below bedrock into the deepest active layer and zeros
+the excluded layers. This correction happens during initialization only;
+normalized litter input cannot repopulate excluded layers.
+
+## Fixed CASA-CLM5BGC composition
+
+`CASAPlantCLM5BGCSoilModel` is the supported one-column carbon-only
+composition. Its replicating policy accepts only CASA `FixedInterval(1800)`
+with CLM5BGC `LegacyDaily`, zero root exudation, and zero direct carbon input.
+At every half-hour boundary it evaluates held CASA drivers from the plant
+start state, snapshots and maps that state's turnover, then applies one CLM
+legacy step with the mapped material on the transported-input path. CLM's
+layer drivers use the end-of-step record time, matching the standalone driver
+tape contract.
+
+The model implements `initialize`, `make_set_initial_cache`, and
+`make_exp_tendency`. The explicit tendency evaluates the CLM discrete map on
+a fresh scratch state and returns its 1800 s difference quotient, leaving the
+caller's state unchanged. Advance it only with one-stage explicit Euler at
+`dt = 1800`; a multistage or fractional-step method would evaluate the
+discrete map more than once and is not a replicating configuration. The
+implicit tendency is identically zero because CLM transport is already part
+of that ordered legacy map.
+
+The integrated cache exposes start-state leaf, wood, and fine-root turnover,
+an explicitly zero root-exudate field, surface and depth-resolved transported
+inputs, and plant, soil, and combined carbon-budget residuals. Checkpoints
+contain all prognostic CASA and CLM5BGC pools, including CLM's truncation
+accumulator; reconstructing the same model and cache therefore resumes the
+same half-hour sequence.
+
 ## Rate modifiers
 
 CLM multiplies every base decomposition rate constant by four dimensionless

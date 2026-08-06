@@ -1,10 +1,12 @@
 using Test
 using NCDatasets
 import ForwardDiff
+import Dates
 
 import ClimaLand
 import ClimaComms
 import ClimaCore
+import ClimaUtilities.TimeManager: ITime
 ClimaComms.@import_required_backends
 using ClimaLand.Vegetation
 using ClimaLand.Domains: Plane, Point
@@ -28,12 +30,15 @@ function plant_parameters(
     plant_nitrogen_ratio = ntuple(_ -> zero(FT), 3),
     turnover_rates = nothing,
     specific_leaf_area = FT(9.92),
+    cold_turnover_maximum = nothing,
 ) where {FT}
     day = FT(86400)
     year = FT(365) * day
     turnover_rates =
         isnothing(turnover_rates) ?
         (inv(year), inv(FT(40) * year), inv(FT(5) * year)) : turnover_rates
+    cold_turnover_maximum =
+        isnothing(cold_turnover_maximum) ? inv(year) : cold_turnover_maximum
     return CASA.CASAPlantModelParameters{FT}(;
         allocation = (FT(0.4), FT(0.15), FT(0.45)),
         turnover_rates,
@@ -46,7 +51,7 @@ function plant_parameters(
         minimum_leaf_area_index = FT(0.1),
         maximum_leaf_area_index = FT(3),
         shedding_temperature = FT(277.15),
-        cold_turnover_maximum = inv(year),
+        cold_turnover_maximum,
         cold_turnover_exponent = FT(3),
         drought_turnover_maximum = FT(0.1) / year,
         drought_turnover_exponent = FT(3),
@@ -491,8 +496,11 @@ end
 @testset "CASA plant temporal modes" begin
     FT = Float64
     day = FT(86400)
-    parameters =
-        plant_parameters(FT; turnover_rates = ntuple(_ -> FT(2) / day, 3))
+    parameters = plant_parameters(
+        FT;
+        turnover_rates = ntuple(_ -> FT(2) / day, 3),
+        cold_turnover_maximum = zero(FT),
+    )
     nitrogen_parameters = CASA.CASAPlantNitrogenParameters{FT}(;
         nitrogen_ratio_minimum = (FT(0.02), FT(0.006666667), FT(0.024390244)),
         nitrogen_ratio_maximum = (FT(0.03), FT(0.008), FT(0.029268293)),
@@ -535,6 +543,15 @@ end
         domain,
         temporal_mode = CASA.ContinuousRate(),
     )
+    fixed_daily = CASA.CASAPlantModel{FT}(;
+        configuration = CASA.CarbonNitrogen(),
+        parameters,
+        nitrogen_parameters,
+        drivers,
+        nitrogen_drivers,
+        domain,
+        temporal_mode = CASA.FixedInterval(day),
+    )
     @test legacy.temporal_mode isa CASA.LegacyDaily
     @test continuous.temporal_mode isa CASA.ContinuousRate
     @test ClimaLand.prognostic_vars(continuous) ==
@@ -553,6 +570,9 @@ end
     end
     legacy_carbon, legacy_nitrogen = cached_fluxes(legacy)
     continuous_carbon, continuous_nitrogen = cached_fluxes(continuous)
+    fixed_daily_carbon, fixed_daily_nitrogen = cached_fluxes(fixed_daily)
+    @test fixed_daily_carbon == legacy_carbon
+    @test fixed_daily_nitrogen == legacy_nitrogen
 
     @test Tuple(legacy_carbon[1:3]) ==
           Tuple(-initial[index] / day for index in 1:3)
@@ -657,6 +677,52 @@ end
     @test all(iszero, edge_nitrogen[1:3])
 end
 
+@testset "CASA fixed-interval transition contract" begin
+    FT = Float64
+    day = FT(86400)
+    half_hour = FT(1800)
+    initial = FT.((0.09, 0.37, 0.14, 0.01))
+    parameters =
+        plant_parameters(FT; turnover_rates = ntuple(_ -> FT(2) / day, 3))
+    arguments = (
+        parameters,
+        initial...,
+        zero(FT),
+        FT(240),
+        FT(240),
+        one(FT),
+        FT(2),
+        one(FT),
+        zero(FT),
+    )
+
+    @test_throws ArgumentError CASA.FixedInterval(zero(FT))
+    @test_throws ArgumentError CASA.FixedInterval(-half_hour)
+    @test CASA.transition_interval(CASA.LegacyDaily()) == 86400
+    @test CASA.transition_interval(CASA.FixedInterval(half_hour)) == half_hour
+    fixed_daily = CASA.packed_carbon_fluxes(
+        CASA.FixedInterval(day),
+        arguments...,
+    )
+    legacy_daily = CASA.packed_carbon_fluxes(CASA.LegacyDaily(), arguments...)
+    @test fixed_daily == legacy_daily
+
+    fixed_half_hour = CASA.packed_carbon_fluxes(
+        CASA.FixedInterval(half_hour),
+        arguments...,
+    )
+    next_carbon = initial .+ half_hour .* Tuple(fixed_half_hour[1:4])
+    @test all(
+        isapprox.(
+            next_carbon[1:3],
+            initial[1:3] .* FT(23 / 24);
+            rtol = 8eps(FT),
+        ),
+    )
+    @test all(>=(zero(FT)), next_carbon)
+    @test all(iszero, legacy_daily[1:3] .+ initial[1:3] ./ day)
+end
+
 function integrate_plant(model, initial, stop_time, timestep)
     Y, p, _ = ClimaLand.initialize(model)
     for (name, value) in zip(ClimaLand.prognostic_vars(model), initial)
@@ -680,6 +746,143 @@ function integrate_plant(model, initial, stop_time, timestep)
     end
     return map(ClimaLand.prognostic_vars(model)) do name
         getproperty(integrator.u.casa_plant, name)[]
+    end
+end
+
+function step_plant(model, initial, start_time, step_count, timestep)
+    Y, p, _ = ClimaLand.initialize(model)
+    for (name, value) in zip(ClimaLand.prognostic_vars(model), initial)
+        getproperty(Y.casa_plant, name) .= value
+    end
+    ClimaLand.make_set_initial_cache(model)(p, Y, start_time)
+    problem = CTS.ODEProblem(
+        CTS.ClimaODEFunction((T_exp!) = ClimaLand.make_exp_tendency(model)),
+        Y,
+        (Float64(start_time), Float64(start_time + step_count * timestep)),
+        p,
+    )
+    integrator = CTS.init(
+        problem,
+        FORWARD_EULER;
+        dt = Float64(timestep),
+        save_everystep = false,
+    )
+    for _ in 1:step_count
+        CTS.step!(integrator)
+    end
+    return integrator.u
+end
+
+@testset "CASA fixed-interval public lifecycle" begin
+    FT = Float64
+    day = FT(86400)
+    half_hour = FT(1800)
+    initial = FT.((0.09, 0.37, 0.14, 0.01))
+    parameters = plant_parameters(FT)
+    driver_day(t) = floor(Int, Float64(t) / day)
+    observed_driver_time = Ref{Any}()
+    drivers = CASA.PrescribedDrivers(
+        t -> begin
+            observed_driver_time[] = t
+            FT(2e-7) * (one(FT) + driver_day(t))
+        end,
+        t -> FT(283.15) + FT(driver_day(t)),
+        t -> FT(278.15) + FT(driver_day(t)),
+        t -> FT(0.7),
+        t -> FT(1 + driver_day(t)),
+        t -> one(FT),
+        t -> zero(FT),
+    )
+    domain = Point(; z_sfc = zero(FT), context = ClimaComms.context())
+    legacy = CASA.CASAPlantModel{FT}(; parameters, drivers, domain)
+    fixed_daily = CASA.CASAPlantModel{FT}(;
+        parameters,
+        drivers,
+        domain,
+        temporal_mode = CASA.FixedInterval(day),
+    )
+    @test integrate_plant(fixed_daily, initial, day, day) ==
+          integrate_plant(legacy, initial, day, day)
+
+    model = CASA.CASAPlantModel{FT}(;
+        parameters,
+        drivers,
+        domain,
+        temporal_mode = CASA.FixedInterval(half_hour),
+    )
+    Y, p, _ = ClimaLand.initialize(model)
+    for (name, value) in zip(ClimaLand.prognostic_vars(model), initial)
+        getproperty(Y.casa_plant, name) .= value
+    end
+    tendency! = ClimaLand.make_exp_tendency(model)
+    dY = similar(Y)
+    for t in (zero(FT), half_hour, day - half_hour)
+        tendency!(dY, Y, p, t)
+        @test p.casa_plant.gross_primary_production[] == FT(2e-7)
+        @test p.casa_plant.phenology_phase[] == one(FT)
+    end
+    tendency!(dY, Y, p, day)
+    @test p.casa_plant.gross_primary_production[] == FT(4e-7)
+    @test p.casa_plant.phenology_phase[] == FT(2)
+
+    epoch = Dates.DateTime(2000, 1, 1)
+    final_half_hour = ITime(47; period = Dates.Minute(30), epoch)
+    tendency!(dY, Y, p, final_half_hour)
+    @test observed_driver_time[] ==
+          ITime(0; period = Dates.Minute(30), epoch)
+    next_midnight = ITime(48; period = Dates.Minute(30), epoch)
+    tendency!(dY, Y, p, next_midnight)
+    @test observed_driver_time[] == next_midnight
+
+    tendency!(dY, Y, p, zero(FT))
+    fluxes = p.casa_plant.carbon_fluxes[]
+    carbon_budget =
+        sum(Tuple(fluxes[1:4])) +
+        fluxes[16] +
+        sum(Tuple(fluxes[8:10])) +
+        fluxes[21] -
+        fluxes[14]
+    @test carbon_budget ≈ zero(FT) atol = 32eps(FT) * fluxes[14]
+
+    uninterrupted = step_plant(model, initial, zero(FT), 48, half_hour)
+    @test all(
+        getproperty(uninterrupted.casa_plant, name)[] >= zero(FT) for
+        name in ClimaLand.prognostic_vars(model)
+    )
+
+    checkpoint_step = 17
+    checkpoint_time = FT(checkpoint_step) * half_hour
+    before_checkpoint =
+        step_plant(model, initial, zero(FT), checkpoint_step, half_hour)
+    mktempdir() do output_dir
+        ClimaLand.save_checkpoint(
+            before_checkpoint,
+            Float64(checkpoint_time),
+            output_dir;
+            model,
+        )
+        checkpoint_path = only(
+            filter(
+                path -> endswith(path, ".hdf5"),
+                readdir(output_dir; join = true),
+            ),
+        )
+        restored, restored_time = ClimaLand.read_checkpoint(checkpoint_path; model)
+        @test restored_time == Float64(checkpoint_time)
+        restart_initial = map(ClimaLand.prognostic_vars(model)) do name
+            getproperty(restored.casa_plant, name)[]
+        end
+        restarted = step_plant(
+            model,
+            restart_initial,
+            checkpoint_time,
+            48 - checkpoint_step,
+            half_hour,
+        )
+        for name in ClimaLand.prognostic_vars(model)
+            @test getproperty(restarted.casa_plant, name)[] ==
+                  getproperty(uninterrupted.casa_plant, name)[]
+        end
     end
 end
 

@@ -2,6 +2,7 @@ module CASA
 
 import StaticArrays
 import ClimaCore
+import ClimaUtilities.TimeManager: ITime
 
 import ...ClimaLand
 import ...Soil.Biogeochemistry: CarbonNitrogen, CarbonOnly
@@ -13,6 +14,7 @@ export CarbonNitrogen,
     CASAPlantNitrogenParameters,
     CASAPlantModelParameters,
     ContinuousRate,
+    FixedInterval,
     LegacyDaily,
     NitrogenPrescribedDrivers,
     PrescribedDrivers,
@@ -27,7 +29,8 @@ export CarbonNitrogen,
     plant_litter_fractions,
     respiration_fluxes,
     senescence_rates,
-    temperature_response
+    temperature_response,
+    transition_interval
 
 "Compile-time temporal formulation for the CASA plant model."
 abstract type AbstractTemporalMode end
@@ -37,6 +40,42 @@ Exact ordered one-day map used by the reference Fortran testbed, including
 its `1e-10` g N m⁻² day⁻¹ total plant-uptake floor.
 """
 struct LegacyDaily <: AbstractTemporalMode end
+
+"""
+    FixedInterval(interval_seconds) <: AbstractTemporalMode
+
+Apply one ordered CASA transition over the declared interval. Use one Forward
+Euler step with `dt == interval_seconds` for each transition. Daily prescribed
+drivers are sampled at the start of the current 86400-second model day.
+
+`FixedInterval(86400)` is exactly equivalent to [`LegacyDaily`](@ref), while
+`FixedInterval(1800)` advances the ordered calculation once per half hour.
+
+# Fields
+- `interval_seconds`: Positive, finite transition interval [s].
+
+# Examples
+```julia
+mode = FixedInterval(1800.0)
+```
+"""
+struct FixedInterval{T <: Real} <: AbstractTemporalMode
+    interval_seconds::T
+    function FixedInterval(interval_seconds::T) where {T <: Real}
+        isfinite(interval_seconds) && interval_seconds > zero(T) ||
+            throw(ArgumentError("interval_seconds must be positive and finite"))
+        return new{T}(interval_seconds)
+    end
+end
+
+"""
+    transition_interval(mode)
+
+Return the declared transition interval for a replicating CASA temporal mode
+in seconds. [`ContinuousRate`](@ref) has no declared transition interval.
+"""
+transition_interval(::LegacyDaily) = 86400
+transition_interval(mode::FixedInterval) = mode.interval_seconds
 
 "Timestep-independent, simultaneous CASA plant ordinary differential equation."
 struct ContinuousRate <: AbstractTemporalMode end
@@ -227,7 +266,9 @@ end
 
 Standalone CASA plant-carbon model with leaf, wood, fine-root, and labile
 surface pools. `temporal_mode = LegacyDaily()` preserves the ordered reference
-map; `ContinuousRate()` selects a simultaneous, timestep-independent ODE.
+map; `FixedInterval(interval_seconds)` applies one ordered transition over a
+declared interval; `ContinuousRate()` selects a simultaneous,
+timestep-independent ODE.
 """
 struct CASAPlantModel{FT, C, PS, NP, D, DR, NR, TM} <:
        ClimaLand.AbstractExpModel{FT}
@@ -283,24 +324,46 @@ function CASAPlantModel{FT}(;
 end
 
 @inline function legacy_bounded_tendency(state, tendency)
-    seconds_per_day = oftype(state, 86400)
+    return fixed_interval_bounded_tendency(
+        state,
+        tendency,
+        oftype(state, 86400),
+    )
+end
+
+@inline function fixed_interval_bounded_tendency(
+    state,
+    tendency,
+    interval_seconds,
+)
+    interval = oftype(state, interval_seconds)
     grams_per_kilogram = oftype(state, 1000)
     state_grams = grams_per_kilogram * state
-    tendency_grams = tendency * seconds_per_day * grams_per_kilogram
+    tendency_grams = tendency * interval * grams_per_kilogram
     next_state =
         max(zero(state_grams), state_grams + tendency_grams) /
         grams_per_kilogram
-    return (next_state - state) / seconds_per_day
+    return (next_state - state) / interval
 end
 
 @inline function legacy_daily_tendency(state, tendency)
-    seconds_per_day = oftype(state, 86400)
+    return fixed_interval_tendency(state, tendency, oftype(state, 86400))
+end
+
+@inline function fixed_interval_tendency(state, tendency, interval_seconds)
+    interval = oftype(state, interval_seconds)
     grams_per_kilogram = oftype(state, 1000)
     state_grams = grams_per_kilogram * state
-    tendency_grams = tendency * seconds_per_day * grams_per_kilogram
+    tendency_grams = tendency * interval * grams_per_kilogram
     next_state = (state_grams + tendency_grams) / grams_per_kilogram
-    return (next_state - state) / seconds_per_day
+    return (next_state - state) / interval
 end
+
+@inline prescribed_driver_time(::AbstractTemporalMode, t) = t
+@inline prescribed_driver_time(::FixedInterval, t::Number) =
+    t - mod(t, oftype(t, 86400))
+@inline prescribed_driver_time(::FixedInterval, t::ITime) =
+    t - mod(t, ITime(86400))
 
 @inline legacy_flux_to_si(value, grams_per_kilogram, seconds_per_day) =
     value / grams_per_kilogram / seconds_per_day
@@ -548,7 +611,8 @@ Return the legacy CASA mineral-N supply multiplier and labile-carbon fraction.
 
 # Arguments
 
-- `temporal_mode`: `LegacyDaily` applies the gate; `ContinuousRate` is neutral.
+- `temporal_mode`: `LegacyDaily` or `FixedInterval` applies the ordered supply
+  gate; `ContinuousRate` is neutral.
 - `parameters`: plant nitrogen stoichiometry and retranslocation parameters.
 - `carbon`, `nitrogen`: leaf, wood, and fine-root stocks [kg m⁻²].
 - `npp`, `available_gpp`: carbon fluxes [kg C m⁻² s⁻¹]; the latter is
@@ -580,8 +644,13 @@ limited_npp = supply.npp_scalar * 1e-6
 
 See also [`nitrogen_uptake`](@ref) and [`carbon_fluxes`](@ref).
 """
-@inline function nitrogen_supply(
-    ::LegacyDaily,
+@inline nitrogen_supply(::LegacyDaily, args...) =
+    fixed_interval_nitrogen_supply(86400, args...)
+@inline nitrogen_supply(mode::FixedInterval, args...) =
+    fixed_interval_nitrogen_supply(mode.interval_seconds, args...)
+
+@inline function fixed_interval_nitrogen_supply(
+    interval_seconds,
     parameters,
     carbon,
     nitrogen,
@@ -591,23 +660,23 @@ See also [`nitrogen_uptake`](@ref) and [`carbon_fluxes`](@ref).
     mineral_nitrogen,
     available_gpp,
 )
-    seconds_per_day = oftype(mineral_nitrogen, 86400)
+    interval = oftype(mineral_nitrogen, interval_seconds)
     grams_per_kilogram = oftype(mineral_nitrogen, 1000)
     carbon_grams = ntuple(index -> grams_per_kilogram * carbon[index], Val(3))
     nitrogen_grams =
         ntuple(index -> grams_per_kilogram * nitrogen[index], Val(3))
-    npp_daily = npp * seconds_per_day * grams_per_kilogram
+    npp_interval = npp * interval * grams_per_kilogram
     turnover_daily =
-        ntuple(index -> turnover_rates[index] * seconds_per_day, Val(3))
+        ntuple(index -> turnover_rates[index] * interval, Val(3))
     mineral_nitrogen_grams = grams_per_kilogram * mineral_nitrogen
-    available_gpp_daily = available_gpp * seconds_per_day * grams_per_kilogram
+    available_gpp_interval = available_gpp * interval * grams_per_kilogram
     zero_mineral = zero(mineral_nitrogen)
     minimum_demand =
         nitrogen_uptake(
             parameters,
             carbon_grams,
             nitrogen_grams,
-            npp_daily,
+            npp_interval,
             allocation,
             turnover_daily,
             zero_mineral,
@@ -623,21 +692,21 @@ See also [`nitrogen_uptake`](@ref) and [`carbon_fluxes`](@ref).
         one(mineral_nitrogen),
     )
     limited =
-        (npp_daily > zero(npp_daily)) &
+        (npp_interval > zero(npp_interval)) &
         (available_fraction < one(available_fraction))
-    gpp_epsilon = oftype(available_gpp_daily, 1e-10)
+    gpp_epsilon = oftype(available_gpp_interval, 1e-10)
     labile_fraction = ifelse(
         limited,
         (one(available_fraction) - available_fraction) *
-        max(zero(npp_daily), npp_daily) /
-        (available_gpp_daily + gpp_epsilon),
-        zero(available_gpp_daily),
+        max(zero(npp_interval), npp_interval) /
+        (available_gpp_interval + gpp_epsilon),
+        zero(available_gpp_interval),
     )
-    safe_npp = ifelse(limited, npp_daily, one(npp_daily))
+    safe_npp = ifelse(limited, npp_interval, one(npp_interval))
     npp_scalar = ifelse(
         limited,
-        (npp_daily - labile_fraction * available_gpp_daily) / safe_npp,
-        one(npp_daily),
+        (npp_interval - labile_fraction * available_gpp_interval) / safe_npp,
+        one(npp_interval),
     )
     return (; npp_scalar, labile_fraction)
 end
@@ -1010,16 +1079,17 @@ Return the carbon-only CASA plant fluxes for one surface point.
 end
 
 """
-    legacy_carbon_fluxes(parameters, carbon, gpp, air_temperature,
-                         soil_temperature, water_stress, phase,
-                         npp_scalar, labile_fraction, plant_nitrogen)
+    fixed_interval_carbon_fluxes(interval_seconds, parameters, carbon, gpp,
+        air_temperature, soil_temperature, water_stress, phase, npp_scalar,
+        labile_fraction, plant_nitrogen)
 
 Evaluate the ordered CASA plant-carbon calculation in the legacy model's
-native grams and days, then return SI tendencies and diagnostics. This keeps
-long repeated-forcing runs on the same side of the discontinuous LAI gates as
-the reference implementation.
+native grams over one declared interval, then return SI tendencies and
+diagnostics. An interval of 86400 seconds preserves the daily reference
+arithmetic.
 """
-@inline function legacy_carbon_fluxes(
+@inline function fixed_interval_carbon_fluxes(
+    interval_seconds,
     parameters,
     carbon,
     gpp,
@@ -1031,7 +1101,7 @@ the reference implementation.
     labile_fraction,
     plant_nitrogen,
 )
-    seconds_per_day = oftype(gpp, 86400)
+    seconds_per_day = oftype(gpp, interval_seconds)
     grams_per_kilogram = oftype(gpp, 1000)
     carbon_grams = ntuple(index -> grams_per_kilogram * carbon[index], Val(4))
     nitrogen_grams =
@@ -1178,6 +1248,8 @@ the reference implementation.
         ),
     )
 end
+
+@inline legacy_carbon_fluxes(args...) = fixed_interval_carbon_fluxes(86400, args...)
 
 @inline function pack_carbon_fluxes(fluxes)
     return StaticArrays.SVector{21}(
@@ -1335,8 +1407,13 @@ end
 @inline packed_carbon_fluxes(::ContinuousRate, args...) =
     packed_carbon_fluxes(args...)
 
-@inline function packed_carbon_fluxes(
-    ::LegacyDaily,
+@inline packed_carbon_fluxes(::LegacyDaily, args...) =
+    packed_fixed_interval_carbon_fluxes(86400, args...)
+@inline packed_carbon_fluxes(mode::FixedInterval, args...) =
+    packed_fixed_interval_carbon_fluxes(mode.interval_seconds, args...)
+
+@inline function packed_fixed_interval_carbon_fluxes(
+    interval_seconds,
     parameters,
     c_leaf,
     c_wood,
@@ -1368,7 +1445,8 @@ end
         c_fine_root,
     )[3],
 )
-    fluxes = legacy_carbon_fluxes(
+    fluxes = fixed_interval_carbon_fluxes(
+        interval_seconds,
         parameters,
         (c_leaf, c_wood, c_fine_root, c_labile),
         gpp,
@@ -1381,16 +1459,30 @@ end
         (n_leaf, n_wood, n_fine_root),
     )
     fluxes = pack_carbon_fluxes(fluxes)
-    fluxes =
-        Base.setindex(fluxes, legacy_bounded_tendency(c_leaf, fluxes[1]), 1)
-    fluxes =
-        Base.setindex(fluxes, legacy_bounded_tendency(c_wood, fluxes[2]), 2)
     fluxes = Base.setindex(
         fluxes,
-        legacy_bounded_tendency(c_fine_root, fluxes[3]),
+        fixed_interval_bounded_tendency(c_leaf, fluxes[1], interval_seconds),
+        1,
+    )
+    fluxes = Base.setindex(
+        fluxes,
+        fixed_interval_bounded_tendency(c_wood, fluxes[2], interval_seconds),
+        2,
+    )
+    fluxes = Base.setindex(
+        fluxes,
+        fixed_interval_bounded_tendency(
+            c_fine_root,
+            fluxes[3],
+            interval_seconds,
+        ),
         3,
     )
-    return Base.setindex(fluxes, legacy_daily_tendency(c_labile, fluxes[4]), 4)
+    return Base.setindex(
+        fluxes,
+        fixed_interval_tendency(c_labile, fluxes[4], interval_seconds),
+        4,
+    )
 end
 
 @inline function packed_nitrogen_fluxes(
@@ -1437,8 +1529,13 @@ end
 @inline packed_nitrogen_fluxes(::ContinuousRate, args...) =
     packed_nitrogen_fluxes(args...)
 
-@inline function packed_nitrogen_fluxes(
-    ::LegacyDaily,
+@inline packed_nitrogen_fluxes(::LegacyDaily, args...) =
+    packed_fixed_interval_nitrogen_fluxes(86400, args...)
+@inline packed_nitrogen_fluxes(mode::FixedInterval, args...) =
+    packed_fixed_interval_nitrogen_fluxes(mode.interval_seconds, args...)
+
+@inline function packed_fixed_interval_nitrogen_fluxes(
+    interval_seconds,
     parameters,
     c_leaf,
     c_wood,
@@ -1456,7 +1553,7 @@ end
         (n_leaf, n_wood, n_fine_root),
     ),
 )
-    seconds_per_day = oftype(c_leaf, 86400)
+    seconds_per_day = oftype(c_leaf, interval_seconds)
     grams_per_kilogram = oftype(c_leaf, 1000)
     carbon_grams = ntuple(
         index -> grams_per_kilogram * (c_leaf, c_wood, c_fine_root)[index],
@@ -1490,8 +1587,12 @@ end
         carbon_fluxes[20] * daily_mass_factor,
         carbon_fluxes[21] * daily_mass_factor,
     )
-    uptake_floor =
-        ifelse(!iszero(parameters.active), oftype(c_leaf, 1e-10), zero(c_leaf))
+    interval_fraction = seconds_per_day / oftype(seconds_per_day, 86400)
+    uptake_floor = ifelse(
+        !iszero(parameters.active),
+        oftype(c_leaf, 1e-10) * interval_fraction,
+        zero(c_leaf),
+    )
     fluxes = nitrogen_fluxes(
         parameters,
         carbon_grams,
@@ -1555,9 +1656,21 @@ end
     wood_tendency = ifelse(update_nitrogen, si_fluxes[2], zero(si_fluxes[2]))
     root_tendency = ifelse(update_nitrogen, si_fluxes[3], zero(si_fluxes[3]))
     result = StaticArrays.SVector{12}(
-        legacy_bounded_tendency(n_leaf, leaf_tendency),
-        legacy_bounded_tendency(n_wood, wood_tendency),
-        legacy_bounded_tendency(n_fine_root, root_tendency),
+        fixed_interval_bounded_tendency(
+            n_leaf,
+            leaf_tendency,
+            interval_seconds,
+        ),
+        fixed_interval_bounded_tendency(
+            n_wood,
+            wood_tendency,
+            interval_seconds,
+        ),
+        fixed_interval_bounded_tendency(
+            n_fine_root,
+            root_tendency,
+            interval_seconds,
+        ),
         si_fluxes[4],
         si_fluxes[5],
         si_fluxes[6],
@@ -1611,13 +1724,14 @@ function ClimaLand.make_update_aux(
     model::CASAPlantModel{FT, CarbonOnly},
 ) where {FT}
     function update_aux!(p, Y, t)
-        gpp = model.drivers.gross_primary_production(t)
-        air_temperature = model.drivers.air_temperature(t)
-        soil_temperature = model.drivers.soil_temperature(t)
-        water_stress = model.drivers.water_stress(t)
-        phase = model.drivers.phenology_phase(t)
-        npp_scalar = model.drivers.npp_scalar(t)
-        labile_fraction = model.drivers.labile_fraction(t)
+        driver_time = prescribed_driver_time(model.temporal_mode, t)
+        gpp = model.drivers.gross_primary_production(driver_time)
+        air_temperature = model.drivers.air_temperature(driver_time)
+        soil_temperature = model.drivers.soil_temperature(driver_time)
+        water_stress = model.drivers.water_stress(driver_time)
+        phase = model.drivers.phenology_phase(driver_time)
+        npp_scalar = model.drivers.npp_scalar(driver_time)
+        labile_fraction = model.drivers.labile_fraction(driver_time)
         parameters = model.parameters
         temporal_mode = model.temporal_mode
 
@@ -1650,21 +1764,29 @@ function ClimaLand.make_update_aux(
     model::CASAPlantModel{FT, CarbonNitrogen},
 ) where {FT}
     function update_aux!(p, Y, t)
-        gpp = model.drivers.gross_primary_production(t)
-        air_temperature = model.drivers.air_temperature(t)
-        soil_temperature = model.drivers.soil_temperature(t)
-        water_stress = model.drivers.water_stress(t)
-        phase = model.drivers.phenology_phase(t)
-        mineral_nitrogen = model.nitrogen_drivers.mineral_nitrogen(t)
-        demand_fraction = model.nitrogen_drivers.demand_fraction(t)
-        limitation = model.nitrogen_drivers.limitation(t)
+        driver_time = prescribed_driver_time(model.temporal_mode, t)
+        gpp = model.drivers.gross_primary_production(driver_time)
+        air_temperature = model.drivers.air_temperature(driver_time)
+        soil_temperature = model.drivers.soil_temperature(driver_time)
+        water_stress = model.drivers.water_stress(driver_time)
+        phase = model.drivers.phenology_phase(driver_time)
+        mineral_nitrogen =
+            model.nitrogen_drivers.mineral_nitrogen(driver_time)
+        demand_fraction = model.nitrogen_drivers.demand_fraction(driver_time)
+        limitation = model.nitrogen_drivers.limitation(driver_time)
 
         @. p.casa_plant.gross_primary_production = gpp
         @. p.casa_plant.air_temperature = air_temperature
         @. p.casa_plant.soil_temperature = soil_temperature
         @. p.casa_plant.water_stress = water_stress
         @. p.casa_plant.phenology_phase = phase
-        update_nitrogen_limited_carbon_fluxes!(p, Y, model, t, mineral_nitrogen)
+        update_nitrogen_limited_carbon_fluxes!(
+            p,
+            Y,
+            model,
+            driver_time,
+            mineral_nitrogen,
+        )
         update_nitrogen_fluxes!(
             p,
             Y,

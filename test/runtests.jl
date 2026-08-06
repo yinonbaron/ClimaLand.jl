@@ -91,6 +91,30 @@ end
 @safetestset "CASA plant-soil litter coupling" begin
     include("integrated/casa_biogeochemistry.jl")
 end
+@safetestset "CASA to CLM5BGC litter adapter" begin
+    include("integrated/casa_clm5bgc_litter.jl")
+end
+@safetestset "CASA-CLM5BGC fixed integrated model" begin
+    include("integrated/casa_clm5bgc.jl")
+end
+@safetestset "CASA-CLM5BGC continuous integrated model" begin
+    include("integrated/casa_clm5bgc_continuous.jl")
+end
+@safetestset "CASA-CLM5BGC native EnergyHydrology model" begin
+    include("integrated/casa_clm5bgc_energy_hydrology.jl")
+end
+@safetestset "CASA-CLM5BGC native active-layer memory" begin
+    include("integrated/casa_clm5bgc_active_layer.jl")
+end
+@safetestset "CASA-CLM5BGC bounded hybrid parity" begin
+    include("integrated/casa_clm5bgc_hybrid_parity.jl")
+end
+@safetestset "CASA-CLM5BGC annual hybrid reductions" begin
+    include("integrated/casa_clm5bgc_annual_hybrid.jl")
+end
+@safetestset "CASA to CLM5BGC litter tape" begin
+    include("clm5bgc_reference/scripts/test_casa_litter_tape.jl")
+end
 @safetestset "Soil CO2 parameterization tests" begin
     include("standalone/Soil/Biogeochemistry/co2_parameterizations.jl")
 end
