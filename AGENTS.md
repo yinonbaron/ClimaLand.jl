@@ -32,6 +32,7 @@ Single-context: one `CONTEXT.md` plus `docs/adr/` at the repo root, both created
 ## Local norms
 
 - For runtime validation of experiments, prefer `julia --project=.buildkite ...` as the `.buildkite` environment manages the necessary dependencies for simulations.
+- If `julia` is not on `PATH`, check `/work/yinonmb/software/Julia/` for an installed version compatible with the active project before concluding that Julia is unavailable.
 - For package tests, prefer `Pkg.test()` or running `julia --project=test test/runtests.jl` over manually including files.
 - Keep edits modular and within the appropriate submodel directory (e.g., `src/standalone` or `src/integrated`).
 - Match existing style: explicit names, narrow imports, and use multiple dispatch effectively.
