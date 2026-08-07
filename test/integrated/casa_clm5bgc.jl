@@ -40,18 +40,16 @@ end
         FT;
         plant_temporal_mode = PlantCASA.LegacyDaily(),
     )
-    @test_throws "FixedInterval(1800" coupled_model(
+    @test_throws "paired ContinuousRate" coupled_model(
         FT;
         plant_temporal_mode = PlantCASA.ContinuousRate(),
     )
-    @test_throws "LegacyDaily" coupled_model(
+    @test_throws "paired ContinuousRate" coupled_model(
         FT;
         soil_temporal_mode = ContinuousRate(),
     )
-    mismatched_surface = ClimaLand.Domains.Point(;
-        z_sfc = FT(1),
-        context = ClimaComms.context(),
-    )
+    mismatched_surface =
+        ClimaLand.Domains.Point(; z_sfc = FT(1), context = ClimaComms.context())
     @test_throws "surface domain" coupled_model(
         FT;
         plant_domain = mismatched_surface,
@@ -60,9 +58,10 @@ end
         FT;
         root_exudate_fraction = FT(0.01),
     )
-    nonzero_input = (z, t) -> StaticArrays.SVector{CLM5BGC.N_POOLS, FT}(
-        ntuple(_ -> one(FT), Val(CLM5BGC.N_POOLS)),
-    )
+    nonzero_input =
+        (z, t) -> StaticArrays.SVector{CLM5BGC.N_POOLS, FT}(
+            ntuple(_ -> one(FT), Val(CLM5BGC.N_POOLS)),
+        )
     @test_throws "direct carbon input" coupled_model(
         FT;
         direct_carbon_input = nonzero_input,
@@ -112,14 +111,10 @@ end
     @test p.casa_wood_turnover[] == plant_fluxes[9]
     @test p.casa_fine_root_turnover[] == plant_fluxes[10]
     @test iszero(p.casa_root_exudate[])
-    @test p.clm5bgc_surface_input[] ≈
-          StaticArrays.SVector{CLM5BGC.N_POOLS, FT}(
+    @test p.clm5bgc_surface_input[] ≈ StaticArrays.SVector{CLM5BGC.N_POOLS, FT}(
         model.litter_adapter.surface_flux,
     )
-    @test all(
-        iszero,
-        Array(parent(p.clm5bgc_soil.direct_carbon_input)),
-    )
+    @test all(iszero, Array(parent(p.clm5bgc_soil.direct_carbon_input)))
     @test Array(parent(p.clm5bgc_transported_input)) ==
           Array(parent(p.clm5bgc_soil.transported_carbon_input))
 
@@ -133,11 +128,7 @@ end
     timing_model = coupled_model(FT; soil_temperature = (z, t) -> FT(t))
     timing_Y, timing_p, _ = ClimaLand.initialize(timing_model)
     set_coupled_initial_state!(timing_Y, FT)
-    ClimaLand.make_set_initial_cache(timing_model)(
-        timing_p,
-        timing_Y,
-        zero(FT),
-    )
+    ClimaLand.make_set_initial_cache(timing_model)(timing_p, timing_Y, zero(FT))
     timing_dY = similar(timing_Y)
     ClimaLand.make_exp_tendency(timing_model)(
         timing_dY,
@@ -151,12 +142,7 @@ end
     )
 
     initial = copy(Y)
-    uninterrupted, uninterrupted_p = step_coupled(
-        model,
-        initial,
-        zero(FT),
-        4,
-    )
+    uninterrupted, uninterrupted_p = step_coupled(model, initial, zero(FT), 4)
     @test all(
         isfinite,
         (
@@ -199,17 +185,18 @@ end
             model,
         )
         @test restored_time == checkpoint_time
-        restarted, _ = step_coupled(
-            model,
-            restored,
-            restored_time,
-            4 - checkpoint_steps,
-        )
+        restarted, _ =
+            step_coupled(model, restored, restored_time, 4 - checkpoint_steps)
         for component in ClimaLand.land_components(model)
             component_model = getproperty(model, component)
             for variable in ClimaLand.prognostic_vars(component_model)
                 @test Array(
-                    parent(getproperty(getproperty(restarted, component), variable)),
+                    parent(
+                        getproperty(
+                            getproperty(restarted, component),
+                            variable,
+                        ),
+                    ),
                 ) == Array(
                     parent(
                         getproperty(

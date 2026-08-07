@@ -9,6 +9,28 @@ const FORWARD_EULER = CTS.ExplicitAlgorithm(
     ),
 )
 
+function column_energy_hydrology_kwargs(::Type{FT}) where {FT}
+    return (
+        albedo = ClimaLand.Soil.ConstantTwoBandSoilAlbedo{FT}(),
+        runoff = ClimaLand.Soil.Runoff.NoRunoff(),
+        S_s = FT(1e-3),
+        retention_parameters = (
+            ν = FT(0.45),
+            hydrology_cm = ClimaLand.Soil.vanGenuchten{FT}(;
+                α = FT(2.6),
+                n = FT(1.43),
+            ),
+            K_sat = FT(1e-6),
+            θ_r = FT(0.1),
+        ),
+        composition_parameters = (
+            ν_ss_om = zero(FT),
+            ν_ss_quartz = one(FT),
+            ν_ss_gravel = zero(FT),
+        ),
+    )
+end
+
 function coupled_plant_parameters(
     ::Type{FT};
     root_exudate_fraction = zero(FT),
@@ -60,14 +82,11 @@ function coupled_model(
 ) where {FT}
     thicknesses = FT.(collect(layer_thicknesses))
     soil_domain = CLM5BGC.clm5bgc_column(FT; layer_thicknesses = thicknesses)
-    surface_domain = isnothing(plant_domain) ?
-                     ClimaLand.Domains.obtain_surface_domain(soil_domain) :
-                     plant_domain
+    surface_domain =
+        isnothing(plant_domain) ?
+        ClimaLand.Domains.obtain_surface_domain(soil_domain) : plant_domain
     plant = PlantCASA.CASAPlantModel{FT}(;
-        parameters = coupled_plant_parameters(
-            FT;
-            root_exudate_fraction,
-        ),
+        parameters = coupled_plant_parameters(FT; root_exudate_fraction),
         drivers = PlantCASA.PrescribedDrivers(
             t -> FT(2e-7),
             t -> FT(283.15),

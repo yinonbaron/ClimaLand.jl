@@ -52,16 +52,17 @@ function synthetic_metadata(site_id)
         interval_seconds = 1800.0,
         layer_geometry = "synthetic-three-layer-column",
         bedrock_layer = 2,
-        temporal_semantics =
-            "start-state CASA turnover; end-of-interval record",
-        receiver_policy =
-            "CASA turnover enters CLM transported carbon input only",
+        temporal_semantics = "start-state CASA turnover; end-of-interval record",
+        receiver_policy = "CASA turnover enters CLM transported carbon input only",
     )
 end
 
 function synthetic_provenance()
     return LitterTapeProvenance(
-        ProvenanceFile("validated-pre-historical-checkpoint.hdf5", repeat("a", 64)),
+        ProvenanceFile(
+            "validated-pre-historical-checkpoint.hdf5",
+            repeat("a", 64),
+        ),
         [
             ProvenanceFile("met_1901.nc", repeat("b", 64)),
             ProvenanceFile("phenology.txt", repeat("c", 64)),
@@ -136,8 +137,7 @@ end
     forcing_updates = Float64[]
     initial_carbon = (0.09, 0.37, 0.14, 0.0)
     initialize_state!(Y) = begin
-        for (name, value) in
-            zip(ClimaLand.prognostic_vars(model), initial_carbon)
+        for (name, value) in zip(ClimaLand.prognostic_vars(model), initial_carbon)
             getproperty(Y.casa_plant, name) .= value
         end
     end
@@ -162,7 +162,7 @@ end
                 16eps(Float64)
             @test tape["surface_litter_flux"][:, 2] ≈
                   expected_first .* (23 / 24) rtol = 32eps(Float64)
-            @test tape["time"][:] == [1800.0, 3600.0]
+            @test tape["time"].var[:] == [1800.0, 3600.0]
         end
     end
 end
@@ -183,7 +183,8 @@ end
             push!(entries, BundleEntry(site, basename(path), sha256sum(path)))
 
             NCDatasets.NCDataset(path) do tape
-                @test tape.attrib["schema"] == "climaland-casa-clm5bgc-litter-tape"
+                @test tape.attrib["schema"] ==
+                      "climaland-casa-clm5bgc-litter-tape"
                 @test tape.attrib["site_id"] == site
                 @test tape.attrib["receiver_policy"] == metadata.receiver_policy
                 @test tape["surface_litter_flux"].attrib["units"] ==

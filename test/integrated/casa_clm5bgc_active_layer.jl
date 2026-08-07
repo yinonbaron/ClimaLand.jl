@@ -25,7 +25,8 @@ function active_layer_native_model(
     energy_hydrology = Soil.EnergyHydrology{FT}(
         carbon.clm5bgc_soil.domain,
         (; atmos, radiation),
-        toml_dict,
+        toml_dict;
+        column_energy_hydrology_kwargs(FT)...,
     )
     return CASAPlantEnergyHydrologyModel{FT}(
         energy_hydrology,
@@ -65,7 +66,10 @@ end
 
 function checkpoint_file(directory)
     return only(
-        filter(path -> endswith(path, ".hdf5"), readdir(directory; join = true)),
+        filter(
+            path -> endswith(path, ".hdf5"),
+            readdir(directory; join = true),
+        ),
     )
 end
 
@@ -85,14 +89,7 @@ function clm_pool_values(model, Y)
     return values
 end
 
-function deterministic_clm_step!(
-    model,
-    Y,
-    p,
-    time,
-    dt,
-    top_down_temperature,
-)
+function deterministic_clm_step!(model, Y, p, time, dt, top_down_temperature)
     set_active_layer_temperature!(Y, model, top_down_temperature)
     explicit = similar(Y)
     implicit = similar(Y)
@@ -107,12 +104,7 @@ function deterministic_clm_step!(
     end
     depth = active_layer_depth(p.soil.T, model.clm5bgc_active_layer)
     p.clm5bgc_active_layer.active_layer_depth .= depth
-    update_active_layer_memory!(
-        Y,
-        p,
-        time,
-        model.clm5bgc_active_layer,
-    )
+    update_active_layer_memory!(Y, p, time, model.clm5bgc_active_layer)
     return vec(Array(parent(p.clm5bgc_soil.face_diffusivity)))
 end
 
@@ -127,8 +119,9 @@ end
 
         profile = FT[278, 276, 270, 268]
         fraction = (profile[2] - freezing) / (profile[2] - profile[3])
-        expected = geometry.node_depth[2] +
-                   fraction * (geometry.node_depth[3] - geometry.node_depth[2])
+        expected =
+            geometry.node_depth[2] +
+            fraction * (geometry.node_depth[3] - geometry.node_depth[2])
         @test active_layer_depth(profile, geometry, freezing) ≈ expected
 
         derivative = ForwardDiff.derivative(FT(270)) do lower_temperature
@@ -157,9 +150,8 @@ end
 
     bedrock_depth = sum(thicknesses[1:2])
     @test p.clm5bgc_active_layer.active_layer_depth[] == bedrock_depth
-    layer_diffusivity = reverse(
-        vec(Array(parent(p.clm5bgc_active_layer.layer_diffusivity))),
-    )
+    layer_diffusivity =
+        reverse(vec(Array(parent(p.clm5bgc_active_layer.layer_diffusivity))))
     @test all(>(zero(FT)), layer_diffusivity[1:2])
     @test all(iszero, layer_diffusivity[3:4])
     faces = vec(Array(parent(p.clm5bgc_soil.face_diffusivity)))
@@ -172,10 +164,7 @@ end
     set_active_layer_temperature!(Y, model, FT[270, 269, 268, 267])
     ClimaLand.make_update_implicit_cache(model)(p, Y, FT(86400))
     @test iszero(p.clm5bgc_active_layer.active_layer_depth[])
-    @test all(
-        iszero,
-        vec(Array(parent(p.clm5bgc_soil.face_diffusivity)))[1:3],
-    )
+    @test all(iszero, vec(Array(parent(p.clm5bgc_soil.face_diffusivity)))[1:3])
 end
 
 @testset "No-leap active-layer rollover and checkpoint restart" begin
@@ -186,7 +175,8 @@ end
     Y, p, _ = ClimaLand.initialize(model)
     initialize_active_layer_state!(Y, model, FT[270, 269, 268, 267])
     ClimaLand.make_set_initial_cache(model)(p, Y, zero(FT))
-    callback = only(ClimaLand.get_model_callbacks(model; t0 = zero(FT), Δt = day))
+    callback =
+        only(ClimaLand.get_model_callbacks(model; t0 = zero(FT), Δt = day))
     z = model.clm5bgc_soil.domain.fields.z
     @. Y.clm5bgc_soil.c_soil_slow = FT(0.02) * exp(z / FT(0.2))
     geometry = model.clm5bgc_soil.geometry
@@ -227,10 +217,8 @@ end
 
     mktempdir() do directory
         ClimaLand.save_checkpoint(Y, FT(220) * day, directory; model)
-        restarted, restart_time = ClimaLand.read_checkpoint(
-            checkpoint_file(directory);
-            model,
-        )
+        restarted, restart_time =
+            ClimaLand.read_checkpoint(checkpoint_file(directory); model)
         restarted_p = ClimaLand.initialize(model)[2]
         ClimaLand.make_set_initial_cache(model)(
             restarted_p,
@@ -264,12 +252,7 @@ end
         for cache in (p, restarted_p)
             cache.clm5bgc_active_layer.active_layer_depth .= zero(FT)
         end
-        update_active_layer_memory!(
-            Y,
-            p,
-            year,
-            model.clm5bgc_active_layer,
-        )
+        update_active_layer_memory!(Y, p, year, model.clm5bgc_active_layer)
         update_active_layer_memory!(
             restarted,
             restarted_p,
@@ -291,16 +274,15 @@ end
         )
         @test active_layer_memory(boundary_restart) == active_layer_memory(Y)
         boundary_p = ClimaLand.initialize(model)[2]
-        ClimaLand.make_set_initial_cache(model)(boundary_p, boundary_restart, year)
-
-        restarted_callback = only(
-            ClimaLand.get_model_callbacks(model; t0 = year, Δt = day),
-        )
-        @test !restarted_callback.condition(
-            nothing,
+        ClimaLand.make_set_initial_cache(model)(
+            boundary_p,
+            boundary_restart,
             year,
-            (; t = year),
         )
+
+        restarted_callback =
+            only(ClimaLand.get_model_callbacks(model; t0 = year, Δt = day))
+        @test !restarted_callback.condition(nothing, year, (; t = year))
         @test restarted_callback.condition(
             nothing,
             year + day,
@@ -311,11 +293,12 @@ end
             model,
             FT[270, 269, 268, 267],
         )
-        restarted_callback.affect!(
-            (; u = boundary_restart, p = boundary_p, t = year + day),
-        )
-        @test active_layer_memory(boundary_restart) ==
-              (zero(FT), maximum_depth)
+        restarted_callback.affect!((;
+            u = boundary_restart,
+            p = boundary_p,
+            t = year + day,
+        ),)
+        @test active_layer_memory(boundary_restart) == (zero(FT), maximum_depth)
 
         original_faces = deterministic_clm_step!(
             model,

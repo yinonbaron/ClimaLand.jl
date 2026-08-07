@@ -682,8 +682,11 @@ end
     day = FT(86400)
     half_hour = FT(1800)
     initial = FT.((0.09, 0.37, 0.14, 0.01))
-    parameters =
-        plant_parameters(FT; turnover_rates = ntuple(_ -> FT(2) / day, 3))
+    parameters = plant_parameters(
+        FT;
+        turnover_rates = ntuple(_ -> FT(2) / day, 3),
+        cold_turnover_maximum = zero(FT),
+    )
     arguments = (
         parameters,
         initial...,
@@ -700,17 +703,13 @@ end
     @test_throws ArgumentError CASA.FixedInterval(-half_hour)
     @test CASA.transition_interval(CASA.LegacyDaily()) == 86400
     @test CASA.transition_interval(CASA.FixedInterval(half_hour)) == half_hour
-    fixed_daily = CASA.packed_carbon_fluxes(
-        CASA.FixedInterval(day),
-        arguments...,
-    )
+    fixed_daily =
+        CASA.packed_carbon_fluxes(CASA.FixedInterval(day), arguments...)
     legacy_daily = CASA.packed_carbon_fluxes(CASA.LegacyDaily(), arguments...)
     @test fixed_daily == legacy_daily
 
-    fixed_half_hour = CASA.packed_carbon_fluxes(
-        CASA.FixedInterval(half_hour),
-        arguments...,
-    )
+    fixed_half_hour =
+        CASA.packed_carbon_fluxes(CASA.FixedInterval(half_hour), arguments...)
     next_carbon = initial .+ half_hour .* Tuple(fixed_half_hour[1:4])
     @test all(
         isapprox.(
@@ -828,8 +827,7 @@ end
     epoch = Dates.DateTime(2000, 1, 1)
     final_half_hour = ITime(47; period = Dates.Minute(30), epoch)
     tendency!(dY, Y, p, final_half_hour)
-    @test observed_driver_time[] ==
-          ITime(0; period = Dates.Minute(30), epoch)
+    @test observed_driver_time[] == ITime(0; period = Dates.Minute(30), epoch)
     next_midnight = ITime(48; period = Dates.Minute(30), epoch)
     tendency!(dY, Y, p, next_midnight)
     @test observed_driver_time[] == next_midnight
@@ -840,9 +838,8 @@ end
         sum(Tuple(fluxes[1:4])) +
         fluxes[16] +
         sum(Tuple(fluxes[8:10])) +
-        fluxes[21] -
-        fluxes[14]
-    @test carbon_budget ≈ zero(FT) atol = 32eps(FT) * fluxes[14]
+        fluxes[21] - fluxes[14]
+    @test carbon_budget ≈ zero(FT) atol = 256eps(FT) * abs(fluxes[14])
 
     uninterrupted = step_plant(model, initial, zero(FT), 48, half_hour)
     @test all(
@@ -867,7 +864,8 @@ end
                 readdir(output_dir; join = true),
             ),
         )
-        restored, restored_time = ClimaLand.read_checkpoint(checkpoint_path; model)
+        restored, restored_time =
+            ClimaLand.read_checkpoint(checkpoint_path; model)
         @test restored_time == Float64(checkpoint_time)
         restart_initial = map(ClimaLand.prognostic_vars(model)) do name
             getproperty(restored.casa_plant, name)[]

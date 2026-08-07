@@ -54,8 +54,9 @@ struct ProvenanceFile
 
     function ProvenanceFile(source, sha256)
         normalized = lowercase(String(sha256))
-        occursin(SHA256_PATTERN, normalized) ||
-            throw(ArgumentError("provenance SHA-256 must contain 64 hex digits"))
+        occursin(SHA256_PATTERN, normalized) || throw(
+            ArgumentError("provenance SHA-256 must contain 64 hex digits"),
+        )
         isempty(String(source)) &&
             throw(ArgumentError("provenance source must not be empty"))
         return new(String(source), normalized)
@@ -160,9 +161,10 @@ struct ValidationReport
     errors::Vector{String}
 end
 
-sha256sum(path) = open(path) do io
-    bytes2hex(SHA.sha256(io))
-end
+sha256sum(path) =
+    open(path) do io
+        bytes2hex(SHA.sha256(io))
+    end
 
 function expected_shapes(data::LitterTapeData)
     nlayer = length(data.layer_thickness)
@@ -227,32 +229,40 @@ function validate_litter_tape_data(data::LitterTapeData)
     end
     for record in axes(data.mapped_transported_carbon_input, 4),
         source in axes(data.mapped_transported_carbon_input, 3)
+
         expected = data.surface_litter_flux[source, record]
         actual = column_integral(data, source, record)
         machine_epsilon = eps(eltype(data.layer_thickness))
         tolerance =
-            128 * machine_epsilon * max(abs(actual), abs(expected), machine_epsilon)
+            128 *
+            machine_epsilon *
+            max(abs(actual), abs(expected), machine_epsilon)
         isapprox(
             actual,
             expected;
             rtol = 128 * machine_epsilon,
             atol = tolerance,
-        ) ||
-            throw(ArgumentError("mapped input does not conserve surface litter flux"))
+        ) || throw(
+            ArgumentError("mapped input does not conserve surface litter flux"),
+        )
     end
     for record in axes(data.transported_carbon_input, 3),
         pool in axes(data.transported_carbon_input, 2),
         layer in axes(data.transported_carbon_input, 1)
-        expected = sum(data.mapped_transported_carbon_input[layer, pool, :, record])
+
+        expected =
+            sum(data.mapped_transported_carbon_input[layer, pool, :, record])
         actual = data.transported_carbon_input[layer, pool, record]
-        actual == expected ||
-            throw(ArgumentError("transported input is not the sum of mapped routes"))
+        actual == expected || throw(
+            ArgumentError("transported input is not the sum of mapped routes"),
+        )
     end
     return nothing
 end
 
 function validate_metadata(metadata::LitterTapeMetadata, data::LitterTapeData)
-    isempty(metadata.site_id) && throw(ArgumentError("site ID must not be empty"))
+    isempty(metadata.site_id) &&
+        throw(ArgumentError("site ID must not be empty"))
     metadata.calendar == "365_day" ||
         throw(ArgumentError("CASA litter tapes require a 365_day calendar"))
     metadata.interval_seconds > 0 ||
@@ -260,20 +270,22 @@ function validate_metadata(metadata::LitterTapeMetadata, data::LitterTapeData)
     metadata.bedrock_layer == count(data.active_layer) || throw(
         ArgumentError("bedrock layer must equal the number of active layers"),
     )
-    all(data.active_layer[1:(metadata.bedrock_layer)]) ||
-        throw(ArgumentError("active layers must be contiguous from the surface"))
+    all(data.active_layer[1:(metadata.bedrock_layer)]) || throw(
+        ArgumentError("active layers must be contiguous from the surface"),
+    )
     all(.!data.active_layer[(metadata.bedrock_layer + 1):end]) ||
         throw(ArgumentError("layers below bedrock must be excluded"))
-    first(data.timestep_end) == metadata.interval_seconds ||
-        throw(ArgumentError("the first record must end after one declared interval"))
-    all(diff(data.timestep_end) .== metadata.interval_seconds) ||
-        throw(ArgumentError("records must form a gap-free fixed-interval chronology"))
+    first(data.timestep_end) == metadata.interval_seconds || throw(
+        ArgumentError("the first record must end after one declared interval"),
+    )
+    all(diff(data.timestep_end) .== metadata.interval_seconds) || throw(
+        ArgumentError("records must form a gap-free fixed-interval chronology"),
+    )
     return nothing
 end
 
 function point_turnover_snapshot(p)
-    flux_field = p.casa_plant.carbon_fluxes
-    fluxes = only(vec(Array(parent(flux_field))))
+    fluxes = p.casa_plant.carbon_fluxes[]
     FT = eltype(fluxes)
     return ClimaLand.CASATurnoverSnapshot{FT}(;
         leaf = fluxes[8],
@@ -298,7 +310,8 @@ function map_source_resolved!(destination, adapter, snapshot, record)
     surface = (snapshot.leaf, snapshot.wood, snapshot.fine_root)
     for source in eachindex(SOURCE_NAMES)
         ClimaLand.map_casa_litter!(adapter, source_snapshot(snapshot, source))
-        destination[:, :, source, record] .= permutedims(adapter.volumetric_flux)
+        destination[:, :, source, record] .=
+            permutedims(adapter.volumetric_flux)
     end
     ClimaLand.map_casa_litter!(adapter, snapshot)
     return surface
@@ -330,8 +343,9 @@ function generate_litter_tape(
     interval = ClimaLand.Vegetation.CASA.transition_interval(mode)
     interval == metadata.interval_seconds ||
         throw(ArgumentError("model and tape intervals must match"))
-    interval == 1800 ||
-        throw(ArgumentError("CASA-CLM litter tapes require a 1800-second interval"))
+    interval == 1800 || throw(
+        ArgumentError("CASA-CLM litter tapes require a 1800-second interval"),
+    )
     mode isa ClimaLand.Vegetation.CASA.FixedInterval || throw(
         ArgumentError("CASA-CLM litter tapes require fixed-interval CASA"),
     )
@@ -360,7 +374,8 @@ function generate_litter_tape(
 
     timestep_end = collect(interval:interval:(nsteps * interval))
     surface_litter_flux = zeros(Float64, length(SOURCE_NAMES), nsteps)
-    mapped = zeros(Float64, nlayer, length(POOL_NAMES), length(SOURCE_NAMES), nsteps)
+    mapped =
+        zeros(Float64, nlayer, length(POOL_NAMES), length(SOURCE_NAMES), nsteps)
     root_exudation = zeros(Float64, nsteps)
     for record in 1:nsteps
         update_forcing!(integrator.t)
@@ -471,28 +486,44 @@ function write_litter_tape(
             ("source", "time"),
             "kg C m-2 s-1",
             "start-state CASA vegetation turnover by source",
-        )[:, :] = data.surface_litter_flux
+        )[
+            :,
+            :,
+        ] = data.surface_litter_flux
         define_variable(
             dataset,
             "mapped_transported_carbon_input",
             ("layer", "pool", "source", "time"),
             "kg C m-3 s-1",
             "source-resolved CLM transported carbon input",
-        )[:, :, :, :] = data.mapped_transported_carbon_input
+        )[
+            :,
+            :,
+            :,
+            :,
+        ] = data.mapped_transported_carbon_input
         define_variable(
             dataset,
             "transported_carbon_input",
             ("layer", "pool", "time"),
             "kg C m-3 s-1",
             "total CLM transported carbon input",
-        )[:, :, :] = data.transported_carbon_input
+        )[
+            :,
+            :,
+            :,
+        ] = data.transported_carbon_input
         define_variable(
             dataset,
             "direct_carbon_input",
             ("layer", "pool", "time"),
             "kg C m-3 s-1",
             "CLM direct carbon input, required to be zero",
-        )[:, :, :] = data.direct_carbon_input
+        )[
+            :,
+            :,
+            :,
+        ] = data.direct_carbon_input
         define_variable(
             dataset,
             "root_exudation",
@@ -506,14 +537,26 @@ end
 
 function collect_tape_data(dataset)
     return LitterTapeData(
-        dataset["time"][:],
-        dataset["layer_thickness"][:],
-        Bool.(dataset["active_layer"][:]),
-        dataset["surface_litter_flux"][:, :],
-        dataset["mapped_transported_carbon_input"][:, :, :, :],
-        dataset["transported_carbon_input"][:, :, :],
-        dataset["direct_carbon_input"][:, :, :],
-        dataset["root_exudation"][:],
+        Float64.(NCDatasets.nomissing(dataset["time"].var[:])),
+        Float64.(NCDatasets.nomissing(dataset["layer_thickness"].var[:])),
+        Bool.(NCDatasets.nomissing(dataset["active_layer"].var[:])),
+        Float64.(
+            NCDatasets.nomissing(dataset["surface_litter_flux"].var[:, :])
+        ),
+        Float64.(
+            NCDatasets.nomissing(
+                dataset["mapped_transported_carbon_input"].var[:, :, :, :],
+            )
+        ),
+        Float64.(
+            NCDatasets.nomissing(
+                dataset["transported_carbon_input"].var[:, :, :],
+            )
+        ),
+        Float64.(
+            NCDatasets.nomissing(dataset["direct_carbon_input"].var[:, :, :])
+        ),
+        Float64.(NCDatasets.nomissing(dataset["root_exudation"].var[:])),
     )
 end
 
@@ -542,23 +585,23 @@ function validate_litter_tape(path)
                 push!(errors, "surface source order changed")
             dataset.attrib["pool_names"] == join(POOL_NAMES, ",") ||
                 push!(errors, "CLM pool order changed")
-            dataset["surface_litter_flux"].attrib["units"] ==
-            "kg C m-2 s-1" || push!(errors, "surface litter flux units changed")
+            dataset["surface_litter_flux"].attrib["units"] == "kg C m-2 s-1" ||
+                push!(errors, "surface litter flux units changed")
             dataset["mapped_transported_carbon_input"].attrib["units"] ==
             "kg C m-3 s-1" || push!(errors, "mapped input units changed")
             dataset["transported_carbon_input"].attrib["units"] ==
             "kg C m-3 s-1" || push!(errors, "transported input units changed")
-            dataset["direct_carbon_input"].attrib["units"] ==
-            "kg C m-3 s-1" || push!(errors, "direct input units changed")
-            dataset["root_exudation"].attrib["units"] ==
-            "kg C m-2 s-1" || push!(errors, "root exudation units changed")
+            dataset["direct_carbon_input"].attrib["units"] == "kg C m-3 s-1" ||
+                push!(errors, "direct input units changed")
+            dataset["root_exudation"].attrib["units"] == "kg C m-2 s-1" ||
+                push!(errors, "root exudation units changed")
             expected_bounds = permutedims(
                 hcat(
                     data.timestep_end .- metadata.interval_seconds,
                     data.timestep_end,
                 ),
             )
-            dataset["time_bounds"][:, :] == expected_bounds ||
+            dataset["time_bounds"].var[:, :] == expected_bounds ||
                 push!(errors, "time bounds do not match record endpoints")
             checkpoint_sha =
                 lowercase(String(dataset.attrib["initial_checkpoint_sha256"]))
@@ -572,7 +615,8 @@ function validate_litter_tape(path)
             forcing_count > 0 || push!(errors, "forcing provenance is empty")
             for index in 1:forcing_count
                 source = String(dataset.attrib["forcing_$(index)_source"])
-                sha = lowercase(String(dataset.attrib["forcing_$(index)_sha256"]))
+                sha =
+                    lowercase(String(dataset.attrib["forcing_$(index)_sha256"]))
                 isempty(source) && push!(errors, "forcing source is empty")
                 occursin(SHA256_PATTERN, sha) ||
                     push!(errors, "forcing SHA-256 is invalid")
@@ -611,7 +655,10 @@ function write_bundle_manifest(
     )
     length(entries) == length(FOUR_REFERENCE_SITE_ORDER) ||
         throw(ArgumentError("bundle must contain exactly four site tapes"))
-    sort!(entries; by = entry -> findfirst(==(entry.site_id), FOUR_REFERENCE_SITE_ORDER))
+    sort!(
+        entries;
+        by = entry -> findfirst(==(entry.site_id), FOUR_REFERENCE_SITE_ORDER),
+    )
     allunique(getproperty.(entries, :path)) ||
         throw(ArgumentError("bundle tape paths must be unique"))
     site_records = Dict{String, Any}[]
@@ -624,8 +671,9 @@ function write_bundle_manifest(
         report = validate_litter_tape(path)
         report.valid || throw(ArgumentError(join(report.errors, "; ")))
         tape_metadata = NCDatasets.NCDataset(path) do dataset
-            dataset.attrib["site_id"] == entry.site_id ||
-                throw(ArgumentError("bundle site identity does not match tape"))
+            dataset.attrib["site_id"] == entry.site_id || throw(
+                ArgumentError("bundle site identity does not match tape"),
+            )
             (;
                 record_count = dataset.dim["time"],
                 layer_count = dataset.dim["layer"],
@@ -650,23 +698,44 @@ function write_bundle_manifest(
             throw(ArgumentError("bundle tape calendar does not match manifest"))
         tape_metadata.interval_seconds == metadata.interval_seconds ||
             throw(ArgumentError("bundle tape interval does not match manifest"))
-        tape_metadata.temporal_semantics == metadata.temporal_semantics || throw(
-            ArgumentError("bundle tape temporal semantics do not match manifest"),
+        tape_metadata.temporal_semantics == metadata.temporal_semantics ||
+            throw(
+                ArgumentError(
+                    "bundle tape temporal semantics do not match manifest",
+                ),
+            )
+        tape_metadata.receiver_policy == metadata.receiver_policy || throw(
+            ArgumentError(
+                "bundle tape receiver policy does not match manifest",
+            ),
         )
-        tape_metadata.receiver_policy == metadata.receiver_policy ||
-            throw(ArgumentError("bundle tape receiver policy does not match manifest"))
-        tape_metadata.checkpoint_source == provenance.initial_checkpoint.source ||
-            throw(ArgumentError("bundle tape checkpoint source does not match manifest"))
-        tape_metadata.checkpoint_sha256 == provenance.initial_checkpoint.sha256 ||
-            throw(ArgumentError("bundle tape checkpoint SHA-256 does not match manifest"))
-        tape_metadata.calendar_alignment == provenance.calendar_alignment || throw(
-            ArgumentError("bundle tape calendar alignment does not match manifest"),
+        tape_metadata.checkpoint_source ==
+        provenance.initial_checkpoint.source || throw(
+            ArgumentError(
+                "bundle tape checkpoint source does not match manifest",
+            ),
         )
+        tape_metadata.checkpoint_sha256 ==
+        provenance.initial_checkpoint.sha256 || throw(
+            ArgumentError(
+                "bundle tape checkpoint SHA-256 does not match manifest",
+            ),
+        )
+        tape_metadata.calendar_alignment == provenance.calendar_alignment ||
+            throw(
+                ArgumentError(
+                    "bundle tape calendar alignment does not match manifest",
+                ),
+            )
         expected_forcing = [
-            (source = item.source, sha256 = item.sha256) for item in provenance.forcing
+            (source = item.source, sha256 = item.sha256) for
+            item in provenance.forcing
         ]
-        tape_metadata.forcing == expected_forcing ||
-            throw(ArgumentError("bundle tape forcing provenance does not match manifest"))
+        tape_metadata.forcing == expected_forcing || throw(
+            ArgumentError(
+                "bundle tape forcing provenance does not match manifest",
+            ),
+        )
         if isnothing(record_count)
             record_count = tape_metadata.record_count
         elseif tape_metadata.record_count != record_count
@@ -752,27 +821,46 @@ function validate_litter_tape_bundle(manifest_path)
                 manifest["interval_seconds"] ||
                     push!(errors, "manifest interval does not match tape")
                 dataset.attrib["temporal_semantics"] ==
-                manifest["temporal_semantics"] ||
-                    push!(errors, "manifest temporal semantics do not match tape")
-                dataset.attrib["receiver_policy"] == manifest["receiver_policy"] ||
-                    push!(errors, "manifest receiver policy does not match tape")
+                manifest["temporal_semantics"] || push!(
+                    errors,
+                    "manifest temporal semantics do not match tape",
+                )
+                dataset.attrib["receiver_policy"] ==
+                manifest["receiver_policy"] || push!(
+                    errors,
+                    "manifest receiver policy does not match tape",
+                )
                 provenance = manifest["provenance"]
                 checkpoint = provenance["initial_checkpoint"]
-                dataset.attrib["initial_checkpoint_source"] == checkpoint["source"] ||
-                    push!(errors, "manifest checkpoint source does not match tape")
-                dataset.attrib["initial_checkpoint_sha256"] == checkpoint["sha256"] ||
-                    push!(errors, "manifest checkpoint SHA-256 does not match tape")
+                dataset.attrib["initial_checkpoint_source"] ==
+                checkpoint["source"] || push!(
+                    errors,
+                    "manifest checkpoint source does not match tape",
+                )
+                dataset.attrib["initial_checkpoint_sha256"] ==
+                checkpoint["sha256"] || push!(
+                    errors,
+                    "manifest checkpoint SHA-256 does not match tape",
+                )
                 dataset.attrib["calendar_alignment"] ==
-                provenance["calendar_alignment"] ||
-                    push!(errors, "manifest calendar alignment does not match tape")
+                provenance["calendar_alignment"] || push!(
+                    errors,
+                    "manifest calendar alignment does not match tape",
+                )
                 forcing = provenance["forcing"]
                 Int(dataset.attrib["forcing_count"]) == length(forcing) ||
                     push!(errors, "manifest forcing count does not match tape")
                 for (index, item) in enumerate(forcing)
-                    dataset.attrib["forcing_$(index)_source"] == item["source"] ||
-                        push!(errors, "manifest forcing source does not match tape")
-                    dataset.attrib["forcing_$(index)_sha256"] == item["sha256"] ||
-                        push!(errors, "manifest forcing SHA-256 does not match tape")
+                    dataset.attrib["forcing_$(index)_source"] ==
+                    item["source"] || push!(
+                        errors,
+                        "manifest forcing source does not match tape",
+                    )
+                    dataset.attrib["forcing_$(index)_sha256"] ==
+                    item["sha256"] || push!(
+                        errors,
+                        "manifest forcing SHA-256 does not match tape",
+                    )
                 end
             end
         end

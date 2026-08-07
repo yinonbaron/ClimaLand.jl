@@ -35,15 +35,7 @@ const POOL_NAMES = (
     "c_soil_slow",
     "c_soil_passive",
 )
-const POOL_TOLERANCES = (
-    1e-11,
-    5e-11,
-    2e-11,
-    5e-11,
-    3e-11,
-    3e-11,
-    5e-13,
-)
+const POOL_TOLERANCES = (1e-11, 5e-11, 2e-11, 5e-11, 3e-11, 3e-11, 5e-13)
 const RESPIRATION_TOLERANCE = 1e-14
 const BUDGET_NAMES = ("plant", "soil", "coupled")
 const BUDGET_TOLERANCE = 1e-15
@@ -69,8 +61,7 @@ const MONTH_NAMES = (
 )
 const HYBRID_ANNUAL_SCHEMA = "climaland-casa-clm5bgc-hybrid-annual-v1"
 const HYBRID_ANNUAL_REPORT_NAME = "casa_clm5bgc_hybrid_annual_report.toml"
-const HYBRID_ANNUAL_CLAIM =
-    "hybrid-model validation using an independently generated CASA litter boundary and the downstream CLM5BGC component; not coupled-equilibrium validation"
+const HYBRID_ANNUAL_CLAIM = "hybrid-model validation using an independently generated CASA litter boundary and the downstream CLM5BGC component; not coupled-equilibrium validation"
 
 struct AnnualSiteSeries{FT <: AbstractFloat}
     site::String
@@ -81,6 +72,28 @@ struct AnnualSiteSeries{FT <: AbstractFloat}
     reference_respiration::Matrix{FT}
     transported_input::Array{FT, 3}
     budget_residuals::Matrix{FT}
+
+    function AnnualSiteSeries{FT}(
+        site,
+        layer_thickness,
+        actual_pools,
+        reference_pools,
+        actual_respiration,
+        reference_respiration,
+        transported_input,
+        budget_residuals,
+    ) where {FT}
+        return new{FT}(
+            site,
+            layer_thickness,
+            actual_pools,
+            reference_pools,
+            actual_respiration,
+            reference_respiration,
+            transported_input,
+            budget_residuals,
+        )
+    end
 end
 
 function AnnualSiteSeries(
@@ -177,10 +190,11 @@ function reduction_record(series, records, label)
     thickness = series.layer_thickness
     final_record = last(records)
     pool_records = map(eachindex(POOL_NAMES)) do pool
-        errors = abs.(
-            view(series.actual_pools, pool, :, records) .-
-            view(series.reference_pools, pool, :, records),
-        )
+        errors =
+            abs.(
+                view(series.actual_pools, pool, :, records) .-
+                view(series.reference_pools, pool, :, records),
+            )
         maximum_error, local_index = findmax(errors)
         layer, record_offset = Tuple(local_index)
         Dict(
@@ -206,27 +220,25 @@ function reduction_record(series, records, label)
                 minimum(view(series.actual_pools, pool, :, records)),
         )
     end
-    respiration_actual = INTERVAL_SECONDS * sum(
-        view(series.actual_respiration, :, records) .* reshape(thickness, :, 1),
-    )
-    respiration_reference = INTERVAL_SECONDS * sum(
-        view(series.reference_respiration, :, records) .*
-        reshape(thickness, :, 1),
-    )
-    transported = INTERVAL_SECONDS * sum(
-        view(series.transported_input, :, :, records) .*
-        reshape(thickness, :, 1, 1),
-    )
-    actual_inventory = total_inventory(
-        series.actual_pools,
-        final_record,
-        thickness,
-    )
-    reference_inventory = total_inventory(
-        series.reference_pools,
-        final_record,
-        thickness,
-    )
+    respiration_actual =
+        INTERVAL_SECONDS * sum(
+            view(series.actual_respiration, :, records) .*
+            reshape(thickness, :, 1),
+        )
+    respiration_reference =
+        INTERVAL_SECONDS * sum(
+            view(series.reference_respiration, :, records) .*
+            reshape(thickness, :, 1),
+        )
+    transported =
+        INTERVAL_SECONDS * sum(
+            view(series.transported_input, :, :, records) .*
+            reshape(thickness, :, 1, 1),
+        )
+    actual_inventory =
+        total_inventory(series.actual_pools, final_record, thickness)
+    reference_inventory =
+        total_inventory(series.reference_pools, final_record, thickness)
     return Dict(
         "label" => label,
         "first_record" => first(records),
@@ -239,8 +251,7 @@ function reduction_record(series, records, label)
         "transported_input_kgC_m2" => transported,
         "end_actual_inventory_kgC_m2" => actual_inventory,
         "end_reference_inventory_kgC_m2" => reference_inventory,
-        "end_inventory_error_kgC_m2" =>
-            actual_inventory - reference_inventory,
+        "end_inventory_error_kgC_m2" => actual_inventory - reference_inventory,
         "minimum_actual_pool_kgC_m3" =>
             minimum(view(series.actual_pools, :, :, records)),
         "budget" => Dict(
@@ -250,9 +261,8 @@ function reduction_record(series, records, label)
                     view(series.budget_residuals, index, records),
                 ),
                 "cumulative_residual_kgC_m2" =>
-                    INTERVAL_SECONDS * sum(
-                    view(series.budget_residuals, index, records),
-                ),
+                    INTERVAL_SECONDS *
+                    sum(view(series.budget_residuals, index, records)),
             ) for (index, name) in enumerate(BUDGET_NAMES)
         ),
     )
@@ -287,9 +297,8 @@ function annual_acceptance(series::AnnualSiteSeries)
             ),
         )
     end
-    respiration_maximum = maximum(
-        abs.(series.actual_respiration .- series.reference_respiration),
-    )
+    respiration_maximum =
+        maximum(abs.(series.actual_respiration .- series.reference_respiration))
     minimum_pool = minimum(series.actual_pools)
     inventory_tolerance = sum(POOL_TOLERANCES) * sum(series.layer_thickness)
     maximum_inventory_error = maximum(1:RECORD_COUNT) do record
@@ -298,8 +307,7 @@ function annual_acceptance(series::AnnualSiteSeries)
                 series.actual_pools,
                 record,
                 series.layer_thickness,
-            ) -
-            total_inventory(
+            ) - total_inventory(
                 series.reference_pools,
                 record,
                 series.layer_thickness,
@@ -325,14 +333,14 @@ function annual_acceptance(series::AnnualSiteSeries)
                    maximum_inventory_error <= inventory_tolerance &&
                    minimum_pool >= -maximum(POOL_TOLERANCES) &&
                    maximum_budget_residual <= BUDGET_TOLERANCE &&
-                   abs(cumulative_soil_budget_residual) <=
-                   SOIL_BUDGET_TOLERANCE,
+                   abs(cumulative_soil_budget_residual) <= SOIL_BUDGET_TOLERANCE,
     )
 end
 
-sha256sum(path) = open(path) do io
-    bytes2hex(SHA.sha256(io))
-end
+sha256sum(path) =
+    open(path) do io
+        bytes2hex(SHA.sha256(io))
+    end
 
 function package_annual_evidence(output_directory, artifacts)
     evidence_directory = joinpath(output_directory, "evidence")
@@ -340,19 +348,14 @@ function package_annual_evidence(output_directory, artifacts)
     return Dict(
         key => begin
             isfile(source) || error("annual evidence artifact is missing")
-            destination = joinpath(
-                evidence_directory,
-                "$(key)_$(basename(source))",
-            )
+            destination =
+                joinpath(evidence_directory, "$(key)_$(basename(source))")
             abspath(source) == abspath(destination) ||
                 cp(source, destination; force = true)
             digest = sha256sum(source)
             sha256sum(destination) == digest ||
                 error("annual evidence artifact changed while packaging")
-            (
-                path = relpath(destination, output_directory),
-                sha256 = digest,
-            )
+            (path = relpath(destination, output_directory), sha256 = digest)
         end for (key, source) in pairs(artifacts)
     )
 end
@@ -408,8 +411,9 @@ function write_annual_report(
     lowercase(String(forcing_provenance_sha256)) ||
         error("forcing provenance checksum changed before report packaging")
     evidence[:reference_run_provenance].sha256 ==
-    lowercase(String(reference_run_provenance_sha256)) ||
-        error("reference-run provenance checksum changed before report packaging")
+    lowercase(String(reference_run_provenance_sha256)) || error(
+        "reference-run provenance checksum changed before report packaging",
+    )
     isempty(String(independent_casa_source)) &&
         error("independent CASA source must be recorded")
     site_reports = map(series) do site_series
@@ -465,17 +469,14 @@ function write_annual_report(
             evidence[:reference_run_provenance].path,
         "reference_run_provenance_sha256" =>
             lowercase(String(reference_run_provenance_sha256)),
-        "tolerance_source" =>
-            "test/standalone/Soil/Biogeochemistry/clm5bgc_parity.jl replicating-mode envelopes; unchanged",
+        "tolerance_source" => "test/standalone/Soil/Biogeochemistry/clm5bgc_parity.jl replicating-mode envelopes; unchanged",
         "pool_absolute_tolerance_kgC_m3" => Dict(
             POOL_NAMES[index] => POOL_TOLERANCES[index] for
             index in eachindex(POOL_NAMES)
         ),
-        "respiration_absolute_tolerance_kgC_m3_s" =>
-            RESPIRATION_TOLERANCE,
+        "respiration_absolute_tolerance_kgC_m3_s" => RESPIRATION_TOLERANCE,
         "budget_residual_tolerance_kgC_m2_s" => BUDGET_TOLERANCE,
-        "cumulative_soil_budget_tolerance_kgC_m2" =>
-            SOIL_BUDGET_TOLERANCE,
+        "cumulative_soil_budget_tolerance_kgC_m2" => SOIL_BUDGET_TOLERANCE,
         "site" => site_reports,
     )
     path = joinpath(output_directory, HYBRID_ANNUAL_REPORT_NAME)

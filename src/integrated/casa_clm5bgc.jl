@@ -74,13 +74,11 @@ function CASAPlantCLM5BGCSoilModel{FT}(
     )
     casa_plant.domain == Domains.obtain_surface_domain(clm5bgc_soil.domain) ||
         error("CASA and CLM5BGC must share the same surface domain.")
-    iszero(
-        Vegetation.CASA.root_exudate_fraction(casa_plant.parameters),
-    ) || error("CASA-CLM5BGC coupling requires zero root exudation.")
+    iszero(Vegetation.CASA.root_exudate_fraction(casa_plant.parameters)) ||
+        error("CASA-CLM5BGC coupling requires zero root exudation.")
     clm5bgc_soil.drivers.direct_carbon_input ===
-    _CASACLM5BGCSoil.no_pool_input || error(
-        "CASA-CLM5BGC coupling requires zero direct carbon input.",
-    )
+    _CASACLM5BGCSoil.no_pool_input ||
+        error("CASA-CLM5BGC coupling requires zero direct carbon input.")
 
     litter_adapter = CASACLM5BGCLitterAdapter(coupling, clm5bgc_soil.geometry)
     drivers = clm5bgc_soil.drivers
@@ -94,11 +92,9 @@ function CASAPlantCLM5BGCSoilModel{FT}(
         direct_carbon_input = _CASACLM5BGCSoil.no_pool_input,
         transported_nitrogen_input = drivers.transported_nitrogen_input,
         direct_nitrogen_input = drivers.direct_nitrogen_input,
-        soil_organic_matter_diffusivity =
-            drivers.soil_organic_matter_diffusivity,
+        soil_organic_matter_diffusivity = drivers.soil_organic_matter_diffusivity,
         active_layer_thickness = drivers.active_layer_thickness,
-        previous_year_maximum_active_layer_thickness =
-            drivers.previous_year_maximum_active_layer_thickness,
+        previous_year_maximum_active_layer_thickness = drivers.previous_year_maximum_active_layer_thickness,
     )
     coupled_soil = _CASACLM5BGCSoil.CLM5BGCSoilModel{FT}(;
         parameters = clm5bgc_soil.parameters,
@@ -111,10 +107,8 @@ function CASAPlantCLM5BGCSoilModel{FT}(
         Domains.coordinates(casa_plant),
         Domains.coordinates(coupled_soil),
     )
-    plant_scratch = getproperty(
-        initialize_prognostic(casa_plant, coordinates),
-        :casa_plant,
-    )
+    plant_scratch =
+        getproperty(initialize_prognostic(casa_plant, coordinates), :casa_plant)
     soil_scratch = getproperty(
         initialize_prognostic(coupled_soil, coordinates),
         :clm5bgc_soil,
@@ -134,8 +128,7 @@ function CASAPlantCLM5BGCSoilModel{FT}(
     return CASAPlantCLM5BGCSoilModel{FT, typeof.(args)...}(args...)
 end
 
-land_components(::CASAPlantCLM5BGCSoilModel) =
-    (:casa_plant, :clm5bgc_soil)
+land_components(::CASAPlantCLM5BGCSoilModel) = (:casa_plant, :clm5bgc_soil)
 get_domain(model::CASAPlantCLM5BGCSoilModel) = model.clm5bgc_soil.domain
 
 const _CASA_CLM5BGC_AUX_VARS = (
@@ -175,8 +168,7 @@ const _CASA_CLM5BGC_AUX_DOMAINS = (
 )
 lsm_aux_types(::CASAPlantCLM5BGCSoilModel{FT}) where {FT} =
     _casa_clm5bgc_aux_types(FT)
-lsm_aux_domain_names(::CASAPlantCLM5BGCSoilModel) =
-    _CASA_CLM5BGC_AUX_DOMAINS
+lsm_aux_domain_names(::CASAPlantCLM5BGCSoilModel) = _CASA_CLM5BGC_AUX_DOMAINS
 
 function update_casa_clm5bgc_litter!(p, model)
     fluxes = p.casa_plant.carbon_fluxes[]
@@ -191,10 +183,11 @@ function update_casa_clm5bgc_litter!(p, model)
     p.casa_wood_turnover .= snapshot.wood
     p.casa_fine_root_turnover .= snapshot.fine_root
     p.casa_root_exudate .= snapshot.root_exudate
-    p.clm5bgc_surface_input .= StaticArrays.SVector{
-        _CASACLM5BGCSoil.N_POOLS,
-        eltype(fluxes),
-    }(model.litter_adapter.surface_flux)
+    p.clm5bgc_surface_input .= Ref(
+        StaticArrays.SVector{_CASACLM5BGCSoil.N_POOLS, eltype(fluxes)}(
+            model.litter_adapter.surface_flux,
+        ),
+    )
     return nothing
 end
 
@@ -205,8 +198,7 @@ function make_update_aux(model::CASAPlantCLM5BGCSoilModel)
         update_plant_aux!(p, Y, t)
         update_casa_clm5bgc_litter!(p, model)
         update_soil_aux!(p, Y, t)
-        p.clm5bgc_transported_input .=
-            p.clm5bgc_soil.transported_carbon_input
+        p.clm5bgc_transported_input .= p.clm5bgc_soil.transported_carbon_input
         return nothing
     end
     return update_aux!
@@ -241,9 +233,7 @@ function _clm5bgc_column_inventory(state, geometry)
         map(pool -> Symbol(:c_, pool), _CASACLM5BGCSoil.POOL_NAMES)...,
         :c_truncation,
     )
-        values = _CASACLM5BGCSoil.column_matrix(
-            getproperty(state, variable),
-        )
+        values = _CASACLM5BGCSoil.column_matrix(getproperty(state, variable))
         n = length(geometry)
         for layer in 1:n
             total += values[n + 1 - layer, 1] * geometry.thickness[layer]
@@ -253,9 +243,7 @@ function _clm5bgc_column_inventory(state, geometry)
 end
 
 function _clm5bgc_column_respiration(cache, geometry)
-    values = _CASACLM5BGCSoil.column_matrix(
-        cache.heterotrophic_respiration,
-    )
+    values = _CASACLM5BGCSoil.column_matrix(cache.heterotrophic_respiration)
     total = zero(eltype(cache.heterotrophic_respiration))
     n = length(geometry)
     for layer in 1:n
@@ -264,37 +252,25 @@ function _clm5bgc_column_respiration(cache, geometry)
     return total
 end
 
-function _set_casa_clm5bgc_budget_residuals!(
-    p,
-    Y,
-    dY,
-    next_state,
-    model,
-    dt,
-)
+function _set_casa_clm5bgc_budget_residuals!(p, Y, dY, next_state, model, dt)
     fluxes = p.casa_plant.carbon_fluxes[]
     plant_change = sum(
         getproperty(dY.casa_plant, variable)[] for
         variable in prognostic_vars(model.casa_plant)
     )
     # Root exudation is constructor-forbidden in this coupling policy.
-    plant_expected =
-        fluxes[14] - fluxes[16] - sum(fluxes[8:10]) - fluxes[21]
+    plant_expected = fluxes[14] - fluxes[16] - sum(fluxes[8:10]) - fluxes[21]
     plant_residual = plant_change - plant_expected
 
-    initial_soil = _clm5bgc_column_inventory(
-        Y.clm5bgc_soil,
-        model.clm5bgc_soil.geometry,
-    )
+    initial_soil =
+        _clm5bgc_column_inventory(Y.clm5bgc_soil, model.clm5bgc_soil.geometry)
     final_soil = _clm5bgc_column_inventory(
         next_state.clm5bgc_soil,
         model.clm5bgc_soil.geometry,
     )
     soil_change = (final_soil - initial_soil) / dt
-    respiration = _clm5bgc_column_respiration(
-        p.clm5bgc_soil,
-        model.clm5bgc_soil.geometry,
-    )
+    respiration =
+        _clm5bgc_column_respiration(p.clm5bgc_soil, model.clm5bgc_soil.geometry)
     supplied = sum(model.litter_adapter.surface_flux)
     soil_residual = soil_change + respiration - supplied
     coupled_external = fluxes[14] - fluxes[16] - fluxes[21]
@@ -329,8 +305,7 @@ function make_exp_tendency(
             value = getproperty(Y.clm5bgc_soil, variable)
             @. tendency = (next_value - value) / dt
         end
-        p.clm5bgc_transported_input .=
-            p.clm5bgc_soil.transported_carbon_input
+        p.clm5bgc_transported_input .= p.clm5bgc_soil.transported_carbon_input
         _set_casa_clm5bgc_budget_residuals!(p, Y, dY, scratch, model, dt)
         return nothing
     end

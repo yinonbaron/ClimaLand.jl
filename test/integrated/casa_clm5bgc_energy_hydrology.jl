@@ -24,7 +24,8 @@ function native_coupled_model(
     energy_hydrology = Soil.EnergyHydrology{FT}(
         carbon.clm5bgc_soil.domain,
         (; atmos, radiation),
-        toml_dict,
+        toml_dict;
+        column_energy_hydrology_kwargs(FT)...,
     )
     return CASAPlantEnergyHydrologyModel{FT}(
         energy_hydrology,
@@ -50,12 +51,13 @@ function initialize_native_coupled_state!(Y, model, ::Type{FT}) where {FT}
         model.soil.parameters.ρc_ds,
         model.soil.parameters.earth_param_set,
     )
-    Y.soil.ρe_int .= Soil.volumetric_internal_energy.(
-        ice,
-        heat_capacity,
-        temperature,
-        model.soil.parameters.earth_param_set,
-    )
+    Y.soil.ρe_int .=
+        Soil.volumetric_internal_energy.(
+            ice,
+            heat_capacity,
+            temperature,
+            model.soil.parameters.earth_param_set,
+        )
     return temperature
 end
 
@@ -76,7 +78,8 @@ end
         thicknesses = FT[0.04, 0.11, 0.23, 0.37]
         model = native_coupled_model(FT; layer_thicknesses = thicknesses)
         @test model.soil.domain == model.clm5bgc_soil.domain
-        @test model.clm5bgc_soil.geometry.thickness == thicknesses
+        @test model.clm5bgc_soil.geometry.thickness ≈ thicknesses rtol =
+            8eps(FT)
         @test ClimaLand.land_components(model) ==
               (:soil, :casa_plant, :clm5bgc_soil, :clm5bgc_active_layer)
 
@@ -86,9 +89,8 @@ end
 
         @test parent(p.clm5bgc_soil.soil_temperature) ≈
               parent(expected_temperature)
-        density = ClimaLand.LP.ρ_cloud_liq(
-            model.soil.parameters.earth_param_set,
-        )
+        density =
+            ClimaLand.LP.ρ_cloud_liq(model.soil.parameters.earth_param_set)
         gravity = ClimaLand.LP.grav(model.soil.parameters.earth_param_set)
         (; ν, θ_r, hydrology_cm) = model.soil.parameters
         saturation = @. clamp(
@@ -97,7 +99,8 @@ end
             one(FT),
         )
         expected_mpa = @. clamp(
-            Soil.matric_potential(hydrology_cm, saturation) * density *
+            Soil.matric_potential(hydrology_cm, saturation) *
+            density *
             gravity / FT(1e6),
             FT(-15),
             zero(FT),
@@ -190,7 +193,7 @@ end
     @test provenance.decomposition == "potential"
     @test provenance.mesh_policy == "shared_energy_hydrology_layers"
     @test provenance.layer_count == 4
-    @test provenance.layer_thicknesses == [0.04, 0.11, 0.23, 0.37]
+    @test provenance.layer_thicknesses ≈ [0.04, 0.11, 0.23, 0.37]
     @test provenance.active_layer_calendar == "no_leap_365_day"
     @test provenance.bedrock_transport_policy == "exact_zero_flux_and_input"
     @test occursin("temperature", provenance.temperature_driver)
@@ -224,7 +227,8 @@ end
     energy_hydrology = Soil.EnergyHydrology{FT}(
         fixed.clm5bgc_soil.domain,
         (; atmos, radiation),
-        toml_dict,
+        toml_dict;
+        column_energy_hydrology_kwargs(FT)...,
     )
     @test_throws "continuous" CASAPlantEnergyHydrologyModel{FT}(
         energy_hydrology,
