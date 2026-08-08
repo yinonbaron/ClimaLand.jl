@@ -255,6 +255,40 @@ class RelaxationWorkflowTest(unittest.TestCase):
                 load_json(self.config),
             )
 
+    def test_runner_source_state_is_pinned_and_tamper_evident(self):
+        output = os.path.join(self.root, "source-state")
+        report = run_workflow(self.config, output, self.runner)
+        year_path = os.path.join(
+            output, report["relaxation_years"][0]["year_manifest"]
+        )
+        year_manifest = load_json(year_path)
+        year_directory = os.path.dirname(year_path)
+        provenance = load_json(
+            os.path.join(year_directory, year_manifest["runner_provenance"]["path"])
+        )
+        source_state = provenance["source_state"]
+        self.assertEqual(
+            provenance["schema"],
+            "climaland-casa-clm5bgc-native-runner-provenance-v2",
+        )
+        self.assertIsInstance(source_state["dirty"], bool)
+        self.assertEqual(
+            source_state["untracked_scientific_sources"],
+            sorted(
+                source_state["untracked_scientific_sources"],
+                key=lambda record: record["path"],
+            ),
+        )
+        diff_path = os.path.join(
+            year_directory, source_state["tracked_diff"]["path"]
+        )
+        with open(diff_path, "ab") as stream:
+            stream.write(b"tampered\n")
+        with self.assertRaisesRegex(
+            ValueError, "tracked source diff checksum mismatch"
+        ):
+            validate_output(self.config, output)
+
 
 if __name__ == "__main__":
     unittest.main()

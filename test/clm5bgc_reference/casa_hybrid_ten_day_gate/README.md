@@ -30,6 +30,36 @@ requires an exact standard ClimaLand checkpoint restart at record 240. The
 acceptance report identifies each site/pool's worst error and step/day plus the
 worst respiration, inventory, budget, and minimum-pool records per site.
 
+## Stage and run the real gate
+
+`stage_ten_day_driver.py` consumes a checksummed
+`climaland-casa-clm5bgc-ten-day-fortran-source-v1` manifest. That source
+manifest lists the accepted restart, CASA forcing provenance, CASA tape
+manifest, and forty reduced Fortran daily columns in canonical site/day order.
+The stager verifies the source clocks and checksums, proves every transported
+input against the pinned CASA tape, writes the explicit gate clock variables,
+and emits `ten_day_driver_manifest.json`.
+
+```bash
+$CLM5BGC_PYTHON stage_ten_day_driver.py \
+  --source-manifest /path/to/ten_day_fortran_source_manifest.json \
+  --output /path/to/ten_day_gate
+
+julia --project=.buildkite run_ten_day_hybrid.jl \
+  --gate-root /path/to/ten_day_gate \
+  --provider /path/to/issue87_provider.jl \
+  --two-day-report /path/to/casa_clm5bgc_two_day_hybrid_report.toml \
+  --python "$CLM5BGC_PYTHON"
+```
+
+The runner accepts the issue #87 `hybrid_site_setup(site, reference)` provider
+(or the equivalent `ten_day_hybrid_site_setup` name), requires the public
+`CASAPlantCLM5BGCSoilModel`, and checks the accepted restart, CASA transported
+boundary, and every prescribed environmental driver at each record. It writes
+four compact site results, replays records 241-480 from a transient standard
+ClimaLand HDF5 checkpoint, and invokes `ten_day_gate.py evaluate`. A successful
+synthetic test does not create or accept a scientific ten-day result.
+
 Evaluate and then independently revalidate a bundle with:
 
 ```bash

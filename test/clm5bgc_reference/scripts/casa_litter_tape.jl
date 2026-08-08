@@ -642,12 +642,27 @@ function provenance_dict(provenance::LitterTapeProvenance)
     )
 end
 
+site_provenance(provenance::LitterTapeProvenance, _) = provenance
+
+function site_provenance(provenance::AbstractDict, site_id)
+    haskey(provenance, site_id) || throw(
+        ArgumentError("bundle provenance is missing reference site $site_id"),
+    )
+    value = provenance[site_id]
+    value isa LitterTapeProvenance || throw(
+        ArgumentError("bundle provenance for $site_id has an invalid type"),
+    )
+    return value
+end
+
 "Write the deterministic four-site manifest after validating every tape."
 function write_bundle_manifest(
     directory,
     entries,
     metadata::LitterTapeMetadata,
-    provenance::LitterTapeProvenance,
+    provenance,
+    ;
+    site_identity = Dict{String, Any}(),
 )
     entries = collect(BundleEntry, entries)
     Set(getproperty.(entries, :site_id)) == FOUR_REFERENCE_SITES || throw(
@@ -664,6 +679,7 @@ function write_bundle_manifest(
     site_records = Dict{String, Any}[]
     record_count = nothing
     for entry in entries
+        entry_provenance = site_provenance(provenance, entry.site_id)
         path = joinpath(directory, entry.path)
         isfile(path) || throw(ArgumentError("bundle tape does not exist"))
         sha256sum(path) == entry.sha256 ||
@@ -710,26 +726,26 @@ function write_bundle_manifest(
             ),
         )
         tape_metadata.checkpoint_source ==
-        provenance.initial_checkpoint.source || throw(
+        entry_provenance.initial_checkpoint.source || throw(
             ArgumentError(
                 "bundle tape checkpoint source does not match manifest",
             ),
         )
         tape_metadata.checkpoint_sha256 ==
-        provenance.initial_checkpoint.sha256 || throw(
+        entry_provenance.initial_checkpoint.sha256 || throw(
             ArgumentError(
                 "bundle tape checkpoint SHA-256 does not match manifest",
             ),
         )
-        tape_metadata.calendar_alignment == provenance.calendar_alignment ||
-            throw(
-                ArgumentError(
-                    "bundle tape calendar alignment does not match manifest",
-                ),
-            )
+        tape_metadata.calendar_alignment ==
+        entry_provenance.calendar_alignment || throw(
+            ArgumentError(
+                "bundle tape calendar alignment does not match manifest",
+            ),
+        )
         expected_forcing = [
             (source = item.source, sha256 = item.sha256) for
-            item in provenance.forcing
+            item in entry_provenance.forcing
         ]
         tape_metadata.forcing == expected_forcing || throw(
             ArgumentError(
@@ -741,18 +757,22 @@ function write_bundle_manifest(
         elseif tape_metadata.record_count != record_count
             throw(ArgumentError("bundle tapes have different record counts"))
         end
-        push!(
-            site_records,
-            Dict(
-                "id" => entry.site_id,
-                "tape" => entry.path,
-                "sha256" => entry.sha256,
-                "record_count" => tape_metadata.record_count,
-                "layer_count" => tape_metadata.layer_count,
-                "bedrock_layer" => tape_metadata.bedrock_layer,
-                "layer_geometry" => tape_metadata.layer_geometry,
-            ),
+        site_record = Dict(
+            "id" => entry.site_id,
+            "tape" => entry.path,
+            "sha256" => entry.sha256,
+            "record_count" => tape_metadata.record_count,
+            "layer_count" => tape_metadata.layer_count,
+            "bedrock_layer" => tape_metadata.bedrock_layer,
+            "layer_geometry" => tape_metadata.layer_geometry,
         )
+        if provenance isa AbstractDict
+            site_record["provenance"] = provenance_dict(entry_provenance)
+        end
+        if haskey(site_identity, entry.site_id)
+            merge!(site_record, site_identity[entry.site_id])
+        end
+        push!(site_records, site_record)
     end
     manifest = Dict(
         "schema" => SCHEMA_NAME,
@@ -765,9 +785,13 @@ function write_bundle_manifest(
         "record_count" => record_count,
         "source_names" => collect(SOURCE_NAMES),
         "pool_names" => collect(POOL_NAMES),
-        "provenance" => provenance_dict(provenance),
         "site" => site_records,
     )
+    if provenance isa LitterTapeProvenance
+        manifest["provenance"] = provenance_dict(provenance)
+    else
+        manifest["provenance_scope"] = "site"
+    end
     path = joinpath(directory, "casa_litter_tape_manifest.toml")
     open(path, "w") do io
         TOML.print(io, manifest; sorted = true)
@@ -830,7 +854,11 @@ function validate_litter_tape_bundle(manifest_path)
                     errors,
                     "manifest receiver policy does not match tape",
                 )
-                provenance = manifest["provenance"]
+                provenance = if haskey(site, "provenance")
+                    site["provenance"]
+                else
+                    manifest["provenance"]
+                end
                 checkpoint = provenance["initial_checkpoint"]
                 dataset.attrib["initial_checkpoint_source"] ==
                 checkpoint["source"] || push!(

@@ -242,8 +242,11 @@ function default_diagnostics(
         CASASoilModel{FT},
         MIMICSSoilModel{FT},
         CORPSESoilModel{FT},
+        CLM5BGCSoilModel{FT},
         CASAPlantSoilModel{FT},
         CASAPlantEnergyHydrologyModel{FT},
+        CASAPlantCLM5BGCSoilModel{FT},
+        CASAPlantEnergyHydrologyCLM5BGCSoilModel{FT},
     },
     start_date::DateTime,
     outdir;
@@ -564,11 +567,15 @@ function get_possible_diagnostics(model::BucketModel)
     ]
 end
 
-get_possible_diagnostics(model::CASAPlantModel) = testbed_diagnostic_names(model)
+get_possible_diagnostics(model::CASAPlantModel) =
+    testbed_diagnostic_names(model)
 get_possible_diagnostics(model::CASASoilModel) = testbed_diagnostic_names(model)
-get_possible_diagnostics(model::MIMICSSoilModel) = testbed_diagnostic_names(model)
+get_possible_diagnostics(model::MIMICSSoilModel) =
+    testbed_diagnostic_names(model)
 get_possible_diagnostics(::CORPSESoilModel) =
     testbed_diagnostic_names(:corpse_soil)
+get_possible_diagnostics(::CLM5BGCSoilModel) = CLM5BGC_DIAGNOSTIC_NAMES
+get_possible_diagnostics(::CLM5BGCActiveLayerState) = String[]
 
 ## Possible diagnostics for integrated models
 """
@@ -645,6 +652,22 @@ function get_possible_diagnostics(model::CASAPlantSoilModel)
 end
 function get_possible_diagnostics(model::CASAPlantEnergyHydrologyModel)
     return get_component_diagnostics(model, get_possible_diagnostics)
+end
+function get_possible_diagnostics(model::CASAPlantCLM5BGCSoilModel)
+    component_diagnostics =
+        get_component_diagnostics(model, get_possible_diagnostics)
+    return unique!(
+        append!(component_diagnostics, CASA_CLM5BGC_DIAGNOSTIC_NAMES),
+    )
+end
+function get_possible_diagnostics(
+    model::CASAPlantEnergyHydrologyCLM5BGCSoilModel,
+)
+    component_diagnostics =
+        get_component_diagnostics(model, get_possible_diagnostics)
+    return unique!(
+        append!(component_diagnostics, CASA_CLM5BGC_DIAGNOSTIC_NAMES),
+    )
 end
 
 """
@@ -754,9 +777,25 @@ get_short_diagnostics(::CORPSESoilModel) = [
     "corpse_soil_litter_bulk_live_microbe",
     "corpse_soil_heterotrophic_respiration",
 ]
+get_short_diagnostics(::CLM5BGCSoilModel) = CLM5BGC_SHORT_DIAGNOSTIC_NAMES
+get_short_diagnostics(::CLM5BGCActiveLayerState) = String[]
 function get_short_diagnostics(model::CASAPlantSoilModel)
     return get_component_diagnostics(model, get_short_diagnostics)
 end
 function get_short_diagnostics(model::CASAPlantEnergyHydrologyModel)
     return get_component_diagnostics(model, get_short_diagnostics)
+end
+function get_short_diagnostics(model::CASAPlantCLM5BGCSoilModel)
+    component_diagnostics =
+        get_component_diagnostics(model, get_short_diagnostics)
+    return unique!(
+        append!(component_diagnostics, CASA_CLM5BGC_SHORT_DIAGNOSTIC_NAMES),
+    )
+end
+function get_short_diagnostics(model::CASAPlantEnergyHydrologyCLM5BGCSoilModel)
+    component_diagnostics =
+        get_component_diagnostics(model, get_short_diagnostics)
+    return unique!(
+        append!(component_diagnostics, CASA_CLM5BGC_SHORT_DIAGNOSTIC_NAMES),
+    )
 end

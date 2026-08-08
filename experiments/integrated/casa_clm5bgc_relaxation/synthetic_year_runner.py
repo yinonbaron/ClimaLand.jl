@@ -17,12 +17,14 @@ from workflow import (
     LITTER_INPUTS,
     MODEL_POLICY,
     MONTH_LENGTHS,
+    PROVENANCE_SCHEMA,
     RESTART_SCHEMA,
     SCIENTIFIC_POLICY,
     SITES,
     STOCKS,
     YEAR_SCHEMA,
     YEAR_SECONDS,
+    capture_git_source_state,
     load_json,
     sha256,
     validate_restart_bundle,
@@ -282,6 +284,7 @@ def main():
     validate_restart_bundle(args.input_restart, args.input_restart_sha256, args.start_time_seconds)
     config = load_json(args.config)
     os.makedirs(args.output, exist_ok=True)
+    source_state = capture_git_source_state(args.output)
     absolute_year = args.start_time_seconds // YEAR_SECONDS + 1
     diagnostics = []
     for site in SITES:
@@ -301,10 +304,13 @@ def main():
     write_json(
         provenance_path,
         {
-            "schema": "climaland-casa-clm5bgc-native-runner-provenance-v1",
+            "schema": PROVENANCE_SCHEMA,
             "runner_source": "synthetic_year_runner.py; test-only, no scientific claim",
             "runner_source_sha256": sha256(__file__),
-            "climaland_revision": "synthetic-test-worktree",
+            "site_provider": "synthetic_year_runner.py; test-only provider",
+            "site_provider_sha256": sha256(__file__),
+            "climaland_revision": source_state["head_revision"],
+            "source_state": source_state,
             "julia_version": "not-run; synthetic Python contract test",
             "model_policy": MODEL_POLICY,
             "active_layer_policy": ACTIVE_LAYER_POLICY,

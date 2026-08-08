@@ -18,9 +18,14 @@ import ..Soil.Biogeochemistry: SoilCO2Model
 import ..Soil.Biogeochemistry.CASA: CASASoilModel
 import ..Soil.Biogeochemistry.MIMICS: MIMICSSoilModel
 import ..Soil.Biogeochemistry.CORPSE: CORPSESoilModel
+import ..Soil.Biogeochemistry.CLM5BGC: CLM5BGCSoilModel, POOL_NAMES
 import ..Snow: SnowModel
 import ..Vegetation.CASA: CASAPlantModel
-import ..CASAPlantSoilModel, ..CASAPlantEnergyHydrologyModel
+import ..CASAPlantSoilModel,
+    ..CASAPlantEnergyHydrologyModel,
+    ..CASAPlantCLM5BGCSoilModel,
+    ..CASAPlantEnergyHydrologyCLM5BGCSoilModel,
+    ..CLM5BGCActiveLayerState
 import ..Canopy:
     CanopyModel,
     medlyn_conductance,

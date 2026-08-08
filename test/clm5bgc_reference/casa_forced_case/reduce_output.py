@@ -25,6 +25,10 @@ CLM_POOLS = ("LITR1", "LITR2", "LITR3", "CWD", "SOIL1", "SOIL2", "SOIL3")
 OUTPUT_SCHEMA = "climaland-casa-forced-cesm-output-v1"
 TEMPORAL_SEMANTICS = "CLM timestep means ending at each CASA record endpoint"
 COLUMN_POLICY = "one natural-vegetation soil column per accepted f19 site"
+INITIAL_STATE_SCHEMA = "climaland-casa-clm5bgc-initial-state-v1"
+INITIAL_STATE_UNITS = "g C m-3"
+RESTART_POOL_VARIABLES = tuple(f"{pool.lower()}c_vr" for pool in CLM_POOLS)
+
 SEMANTICS_EVIDENCE = "README.md section 3 and scripts/verify_tape_semantics.py"
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 DRIVER_FIELDS = (
@@ -126,12 +130,81 @@ def read_expected_tapes(manifest_path):
             )
     return manifest, result
 
+def restart_column(dataset, site, metadata):
+    required = (
+        "cols1d_ixy",
+        "cols1d_jxy",
+        "cols1d_ityplun",
+        "cols1d_ityp",
+        "cols1d_active",
+    ) + RESTART_POOL_VARIABLES
+    missing = set(required) - set(dataset.variables)
+    if missing:
+        raise ValueError(f"restart is missing fields: {', '.join(sorted(missing))}")
+    selected = np.flatnonzero(
+        (np.asarray(dataset["cols1d_ixy"][:]) == metadata["i"] + 1)
+        & (np.asarray(dataset["cols1d_jxy"][:]) == metadata["j"] + 1)
+        & (np.asarray(dataset["cols1d_ityplun"][:]) == 1)
+        & (np.asarray(dataset["cols1d_ityp"][:]) == 1)
+        & (np.asarray(dataset["cols1d_active"][:]) == 1)
+    )
+    if len(selected) != 1:
+        raise ValueError(f"{site}: restart does not contain one active natural column")
+    return int(selected[0])
 
-def reduce_and_validate(history, manifest_path, sites_path, provenance_path, output_dir):
+
+def write_initial_state(restart, restart_digest, site, metadata, output_path):
+    with nc.Dataset(restart) as source:
+        column = restart_column(source, site, metadata)
+        pools = np.empty((len(CLM_POOLS), 20), dtype=np.float64)
+        for index, variable_name in enumerate(RESTART_POOL_VARIABLES):
+            variable = source[variable_name]
+            if tuple(variable.dimensions) != ("column", "levgrnd"):
+                raise ValueError(f"{variable_name}: unexpected restart dimensions")
+            values = np.asarray(variable[column, :20], dtype=np.float64)
+            if np.ma.isMaskedArray(values) and np.any(values.mask):
+                raise ValueError(f"{site}: {variable_name} contains missing values")
+            if not np.all(np.isfinite(values)):
+                raise ValueError(f"{site}: {variable_name} contains nonfinite values")
+            pools[index, :] = values
+    with nc.Dataset(output_path, "w") as output:
+        output.createDimension("pool", len(CLM_POOLS))
+        output.createDimension("layer", 20)
+        output.schema = INITIAL_STATE_SCHEMA
+        output.site_id = site
+        output.restart_sha256 = restart_digest
+        output.grid_i = metadata["i"] + 1
+        output.grid_j = metadata["j"] + 1
+        output.restart_column_index = column + 1
+        output.pool_names = ",".join(CLM_POOLS)
+        variable = output.createVariable(
+            "carbon_pool",
+            "f8",
+            ("pool", "layer"),
+        )
+        variable.units = INITIAL_STATE_UNITS
+        variable.layer_order = "CLM surface downward"
+        variable[:] = pools
+    return output_path
+
+
+
+def reduce_and_validate(
+    history,
+    manifest_path,
+    sites_path,
+    provenance_path,
+    restart,
+    output_dir,
+):
     with open(sites_path, encoding="utf-8") as stream:
         sites = json.load(stream)["sites"]
     with open(provenance_path, encoding="utf-8") as stream:
         forcing_provenance = json.load(stream)
+    restart_digest = sha256(restart)
+    if restart_digest != forcing_provenance.get("restart_sha256"):
+        raise ValueError("restart checksum differs from forcing provenance")
+
     manifest, expected = read_expected_tapes(manifest_path)
     interval = float(manifest["interval_seconds"])
     os.makedirs(output_dir, exist_ok=True)
@@ -156,6 +229,15 @@ def reduce_and_validate(history, manifest_path, sites_path, provenance_path, out
         metadata = sites[site]
         filename = f"clm5bgc_casa_forced_{site}.nc"
         path = os.path.join(output_dir, filename)
+        initial_filename = f"clm5bgc_initial_{site}.nc"
+        initial_path = os.path.join(output_dir, initial_filename)
+        write_initial_state(
+            restart,
+            restart_digest,
+            site,
+            metadata,
+            initial_path,
+        )
         extraction.extract(
             history,
             path,
@@ -177,6 +259,8 @@ def reduce_and_validate(history, manifest_path, sites_path, provenance_path, out
                 "site": site,
                 "path": filename,
                 "sha256": sha256(path),
+                "initial_state": initial_filename,
+                "initial_state_sha256": sha256(initial_path),
                 "record_count": expected[site].shape[2],
                 "layer_count": expected[site].shape[0],
                 "column_count": 1,
@@ -248,6 +332,31 @@ def validate_bundle(manifest_path):
     for item in products:
         if not SHA256_PATTERN.fullmatch(str(item.get("sha256", ""))):
             raise ValueError("invalid forced-output product checksum")
+        initial_digest = str(item.get("initial_state_sha256", ""))
+        if not SHA256_PATTERN.fullmatch(initial_digest):
+            raise ValueError("invalid initial-state checksum")
+        initial_path = os.path.join(directory, item.get("initial_state", ""))
+        if sha256(initial_path) != initial_digest:
+            raise ValueError(f"initial-state checksum mismatch: {initial_path}")
+        with nc.Dataset(initial_path) as initial:
+            if initial.getncattr("schema") != INITIAL_STATE_SCHEMA:
+                raise ValueError(f"unexpected initial-state schema: {initial_path}")
+            if initial.getncattr("site_id") != item["site"]:
+                raise ValueError(f"initial-state site mismatch: {initial_path}")
+            if initial.getncattr("restart_sha256") != manifest["restart_sha256"]:
+                raise ValueError(f"initial-state restart mismatch: {initial_path}")
+            if initial.getncattr("pool_names").split(",") != list(CLM_POOLS):
+                raise ValueError(f"initial-state pool order mismatch: {initial_path}")
+            pool = initial["carbon_pool"]
+            if pool.dimensions != ("pool", "layer") or pool.shape != (7, 20):
+                raise ValueError(f"initial-state dimensions mismatch: {initial_path}")
+            if pool.getncattr("units") != INITIAL_STATE_UNITS:
+                raise ValueError(f"initial-state units mismatch: {initial_path}")
+            values = np.asarray(pool[:], dtype=np.float64)
+            if np.ma.isMaskedArray(values) and np.any(values.mask):
+                raise ValueError(f"initial-state contains missing values: {initial_path}")
+            if not np.all(np.isfinite(values)):
+                raise ValueError(f"initial-state contains nonfinite values: {initial_path}")
         if (
             item.get("record_count") != 96
             or item.get("layer_count") != 20
@@ -282,6 +391,7 @@ def main():
     reduce_parser.add_argument("--casa-manifest", required=True)
     reduce_parser.add_argument("--sites", default=os.path.join(HERE, "sites.json"))
     reduce_parser.add_argument("--forcing-provenance", required=True)
+    reduce_parser.add_argument("--restart", required=True)
     reduce_parser.add_argument("--output-dir", required=True)
     validate_parser = subparsers.add_parser("validate")
     validate_parser.add_argument("manifest")
@@ -293,6 +403,7 @@ def main():
             args.casa_manifest,
             args.sites,
             args.forcing_provenance,
+            args.restart,
             args.output_dir,
         )
         print(path)

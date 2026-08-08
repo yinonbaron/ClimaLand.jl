@@ -360,6 +360,47 @@ function package_annual_evidence(output_directory, artifacts)
     )
 end
 
+function validate_casa_site_provenance(records, restart_sha256)
+    records = collect(records)
+    getindex.(records, "site") == collect(REFERENCE_SITES) ||
+        error("annual CASA provenance sites must be in canonical order")
+    normalized = map(records) do record
+        site = record["site"]
+        checkpoint = record["initial_checkpoint"]
+        checkpoint_source = String(checkpoint["source"])
+        isempty(checkpoint_source) &&
+            error("$site CASA initial-checkpoint source is absent")
+        checkpoint_sha = lowercase(String(checkpoint["sha256"]))
+        occursin(r"^[0-9a-f]{64}$", checkpoint_sha) ||
+            error("$site CASA initial-checkpoint SHA-256 is invalid")
+        checkpoint_sha != lowercase(String(restart_sha256)) || error(
+            "$site CASA checkpoint must be independent of the accepted CLM restart",
+        )
+        forcing = map(record["forcing"]) do item
+            source = String(item["source"])
+            isempty(source) && error("$site CASA forcing source is absent")
+            digest = lowercase(String(item["sha256"]))
+            occursin(r"^[0-9a-f]{64}$", digest) ||
+                error("$site CASA forcing SHA-256 is invalid")
+            Dict("source" => source, "sha256" => digest)
+        end
+        isempty(forcing) && error("$site CASA forcing provenance is absent")
+        alignment = String(record["calendar_alignment"])
+        isempty(alignment) &&
+            error("$site CASA calendar alignment is absent")
+        Dict(
+            "site" => site,
+            "initial_checkpoint" => Dict(
+                "source" => checkpoint_source,
+                "sha256" => checkpoint_sha,
+            ),
+            "forcing" => forcing,
+            "calendar_alignment" => alignment,
+        )
+    end
+    return normalized
+end
+
 function write_annual_report(
     output_directory,
     series_by_site;
@@ -368,7 +409,7 @@ function write_annual_report(
     gate_report_path,
     input_receipt_path,
     restart_sha256,
-    casa_initial_checkpoint_sha256,
+    casa_site_provenance,
     forcing_provenance_path,
     forcing_provenance_sha256,
     reference_run_provenance_path,
@@ -380,14 +421,18 @@ function write_annual_report(
         error("annual report sites must be in canonical four-site order")
     occursin(r"^[0-9a-f]{64}$", lowercase(String(restart_sha256))) ||
         error("annual restart SHA-256 is invalid")
-    occursin(
-        r"^[0-9a-f]{64}$",
-        lowercase(String(casa_initial_checkpoint_sha256)),
-    ) || error("annual CASA initial-checkpoint SHA-256 is invalid")
-    lowercase(String(restart_sha256)) !=
-    lowercase(String(casa_initial_checkpoint_sha256)) || error(
-        "annual CASA checkpoint must be independent of the accepted CLM restart",
-    )
+    casa_provenance =
+        validate_casa_site_provenance(casa_site_provenance, restart_sha256)
+    provenance_scope =
+        all(
+            record ->
+                record["initial_checkpoint"] ==
+                first(casa_provenance)["initial_checkpoint"] &&
+                    record["forcing"] == first(casa_provenance)["forcing"] &&
+                    record["calendar_alignment"] ==
+                    first(casa_provenance)["calendar_alignment"],
+            casa_provenance,
+        ) ? "shared" : "site"
     for (label, digest) in (
         ("forcing provenance", forcing_provenance_sha256),
         ("reference-run provenance", reference_run_provenance_sha256),
@@ -460,8 +505,8 @@ function write_annual_report(
         "input_receipt" => evidence[:input_receipt].path,
         "input_receipt_sha256" => evidence[:input_receipt].sha256,
         "accepted_restart_sha256" => lowercase(String(restart_sha256)),
-        "casa_initial_checkpoint_sha256" =>
-            lowercase(String(casa_initial_checkpoint_sha256)),
+        "casa_provenance_scope" => provenance_scope,
+        "casa_site_provenance" => casa_provenance,
         "forcing_provenance_source" => evidence[:forcing_provenance].path,
         "forcing_provenance_sha256" =>
             lowercase(String(forcing_provenance_sha256)),
@@ -479,6 +524,10 @@ function write_annual_report(
         "cumulative_soil_budget_tolerance_kgC_m2" => SOIL_BUDGET_TOLERANCE,
         "site" => site_reports,
     )
+    if provenance_scope == "shared"
+        report["casa_initial_checkpoint_sha256"] =
+            first(casa_provenance)["initial_checkpoint"]["sha256"]
+    end
     path = joinpath(output_directory, HYBRID_ANNUAL_REPORT_NAME)
     open(path, "w") do io
         TOML.print(io, report; sorted = true)

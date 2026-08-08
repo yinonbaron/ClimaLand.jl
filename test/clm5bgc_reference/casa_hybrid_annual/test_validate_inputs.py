@@ -55,12 +55,14 @@ class AnnualInputValidatorTest(unittest.TestCase):
             json.dump(value, stream, indent=2, sort_keys=True)
             stream.write("\n")
 
-    def _write_litter_tape(self, site):
+    def _write_litter_tape(self, site, checkpoint_source=None, checkpoint_sha=None):
+        checkpoint_source = checkpoint_source or "CASA spinup archive/checkpoint.h5"
+        checkpoint_sha = checkpoint_sha or self.casa_checkpoint_sha
         path = os.path.join(self.tape_root, f"{site}.nc")
         with nc.Dataset(path, "w") as dataset:
             dataset.site_id = site
-            dataset.initial_checkpoint_source = "CASA spinup archive/checkpoint.h5"
-            dataset.initial_checkpoint_sha256 = self.casa_checkpoint_sha
+            dataset.initial_checkpoint_source = checkpoint_source
+            dataset.initial_checkpoint_sha256 = checkpoint_sha
             dataset.pool_names = ",".join(validator.TAPE_POOL_ORDER)
             dataset.createDimension("time", validator.RECORDS)
             dataset.createDimension("layer", 20)
@@ -75,6 +77,66 @@ class AnnualInputValidatorTest(unittest.TestCase):
                 "direct_carbon_input", "f8", ("layer", "pool", "time")
             )[:] = 0
         return path
+
+    def _write_site_scoped_litter_bundle(self):
+        provenance_by_site = {}
+        manifest = os.path.join(self.tape_root, "casa_litter_tape_manifest.toml")
+        paths = []
+        for site in validator.SITES:
+            checkpoint = {
+                "source": f"checkpoints/{site}.hdf5",
+                "sha256": digest_bytes(f"checkpoint-{site}".encode("ascii")),
+            }
+            forcing = [
+                {
+                    "source": f"forcing/{site}-{year}.nc",
+                    "sha256": digest_bytes(
+                        f"forcing-{site}-{year}".encode("ascii")
+                    ),
+                }
+                for year in (2000, 2001)
+            ]
+            provenance_by_site[site] = {
+                "initial_checkpoint": checkpoint,
+                "forcing": forcing,
+                "calendar_alignment": "no-leap record endpoints",
+            }
+            paths.append(
+                (
+                    site,
+                    self._write_litter_tape(
+                        site, checkpoint["source"], checkpoint["sha256"]
+                    ),
+                )
+            )
+
+        with open(manifest, "w", encoding="ascii", newline="\n") as stream:
+            stream.write(f'schema = "{validator.TAPE_SCHEMA}"\n')
+            stream.write('calendar = "365_day"\n')
+            stream.write(f"interval_seconds = {float(validator.INTERVAL)}\n")
+            stream.write('provenance_scope = "site"\n')
+            for site, path in paths:
+                provenance = provenance_by_site[site]
+                stream.write("\n[[site]]\n")
+                stream.write(f'id = "{site}"\n')
+                stream.write(f'tape = "{os.path.basename(path)}"\n')
+                stream.write(f'sha256 = "{validator.sha256(path)}"\n')
+                stream.write(f"record_count = {validator.RECORDS}\n")
+                stream.write("layer_count = 20\n")
+                stream.write(
+                    f'provenance.calendar_alignment = "{provenance["calendar_alignment"]}"\n'
+                )
+                stream.write(
+                    f'provenance.initial_checkpoint.source = "{provenance["initial_checkpoint"]["source"]}"\n'
+                )
+                stream.write(
+                    f'provenance.initial_checkpoint.sha256 = "{provenance["initial_checkpoint"]["sha256"]}"\n'
+                )
+                for forcing in provenance["forcing"]:
+                    stream.write("[[site.provenance.forcing]]\n")
+                    stream.write(f'source = "{forcing["source"]}"\n')
+                    stream.write(f'sha256 = "{forcing["sha256"]}"\n')
+        return manifest, provenance_by_site
 
     def _write_litter_bundle(self):
         paths = [(site, self._write_litter_tape(site)) for site in validator.SITES]
@@ -198,18 +260,25 @@ class AnnualInputValidatorTest(unittest.TestCase):
         return manifest
 
     def test_distinct_casa_and_clm_checkpoints_are_accepted(self):
-        casa_source, casa_sha = validator.validate_tapes(self.litter_manifest)
-        self.assertEqual(casa_sha, self.casa_checkpoint_sha)
-        self.assertNotEqual(casa_sha, self.clm_restart_sha)
+        casa_provenance = validator.validate_tapes(self.litter_manifest)
+        checkpoint = casa_provenance["site"][validator.SITES[0]][
+            "initial_checkpoint"
+        ]
+        self.assertEqual(checkpoint["sha256"], self.casa_checkpoint_sha)
+        self.assertNotEqual(checkpoint["sha256"], self.clm_restart_sha)
         _, annual, _, _ = validator.validate_annual_manifest(
             self.bundle,
             self.gate_report,
             self.clm_restart_sha,
-            casa_sha,
+            casa_provenance,
             self.litter_manifest,
         )
         validator.validate_history_bundle(self.bundle, annual)
-        self.assertEqual(casa_source, "CASA spinup archive/checkpoint.h5")
+        self.assertEqual(
+            checkpoint["source"], "CASA spinup archive/checkpoint.h5"
+        )
+        receipt = validator.provenance_receipt_values(casa_provenance)
+        self.assertEqual(receipt["casa_initial_checkpoint_sha256"], checkpoint["sha256"])
 
         collapsed = copy.deepcopy(annual)
         collapsed["casa_initial_checkpoint_sha256"] = self.clm_restart_sha
@@ -217,11 +286,16 @@ class AnnualInputValidatorTest(unittest.TestCase):
             os.path.join(self.bundle, "annual_manifest.json"), collapsed
         )
         with self.assertRaisesRegex(ValueError, "independent"):
+            collapsed_provenance = copy.deepcopy(casa_provenance)
+            for site in validator.SITES:
+                collapsed_provenance["site"][site]["initial_checkpoint"][
+                    "sha256"
+                ] = self.clm_restart_sha
             validator.validate_annual_manifest(
                 self.bundle,
                 self.gate_report,
                 self.clm_restart_sha,
-                self.clm_restart_sha,
+                collapsed_provenance,
                 self.litter_manifest,
             )
 
@@ -233,6 +307,57 @@ class AnnualInputValidatorTest(unittest.TestCase):
         entry["sha256"] = validator.sha256(path)
         with self.assertRaisesRegex(ValueError, "missing PCT_SAND_vr"):
             validator.validate_history_bundle(self.bundle, self.annual_manifest)
+
+    def test_site_scoped_provenance_is_preserved_without_singular_hash(self):
+        manifest, expected = self._write_site_scoped_litter_bundle()
+        provenance = validator.validate_tapes(manifest)
+        self.assertEqual(provenance["scope"], "site")
+        self.assertEqual(provenance["site"], expected)
+        self.assertEqual(
+            len(
+                {
+                    record["initial_checkpoint"]["sha256"]
+                    for record in provenance["site"].values()
+                }
+            ),
+            len(validator.SITES),
+        )
+
+        annual = copy.deepcopy(self.annual_manifest)
+        annual.pop("casa_initial_checkpoint_sha256")
+        annual["litter_manifest_sha256"] = validator.sha256(manifest)
+        annual["casa_site_provenance"] = [
+            {"site": site, **expected[site]} for site in validator.SITES
+        ]
+        self._write_json(os.path.join(self.bundle, "annual_manifest.json"), annual)
+        _, validated, _, _ = validator.validate_annual_manifest(
+            self.bundle,
+            self.gate_report,
+            self.clm_restart_sha,
+            provenance,
+            manifest,
+        )
+        self.assertEqual(validated["casa_site_provenance"], annual["casa_site_provenance"])
+        receipt = validator.provenance_receipt_values(provenance)
+        self.assertNotIn("casa_initial_checkpoint_sha256", receipt)
+
+    def test_site_scoped_tapes_reject_a_collapsed_annual_checkpoint(self):
+        manifest, expected = self._write_site_scoped_litter_bundle()
+        provenance = validator.validate_tapes(manifest)
+        annual = copy.deepcopy(self.annual_manifest)
+        annual["litter_manifest_sha256"] = validator.sha256(manifest)
+        annual["casa_initial_checkpoint_sha256"] = expected[validator.SITES[0]][
+            "initial_checkpoint"
+        ]["sha256"]
+        self._write_json(os.path.join(self.bundle, "annual_manifest.json"), annual)
+        with self.assertRaisesRegex(ValueError, "site-scoped"):
+            validator.validate_annual_manifest(
+                self.bundle,
+                self.gate_report,
+                self.clm_restart_sha,
+                provenance,
+                manifest,
+            )
 
 
 if __name__ == "__main__":

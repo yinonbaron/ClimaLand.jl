@@ -48,6 +48,7 @@ $CLM5BGC_PYTHON reduce_output.py reduce \
   --history /path/to/CLM5BGCREF_f19_casa_forced.clm2.h0.FILE.nc \
   --casa-manifest /path/to/casa_litter_tape_manifest.toml \
   --forcing-provenance /path/to/casa_litter_forcing_provenance.json \
+  --restart /path/to/CLM5REF_BgcCrop_f19.clm2.r.0021-01-01-00000.nc \
   --output-dir /path/to/casa_clm5bgc_two_day_bundle
 
 $CLM5BGC_PYTHON reduce_output.py validate \
@@ -56,10 +57,12 @@ $CLM5BGC_PYTHON reduce_output.py validate \
 
 Consumers discover an accepted external bundle through
 `CLIMALAND_CASA_CLM5BGC_TWO_DAY_BUNDLE`. The root contains the four natural
-column products, `casa_forced_output_manifest.json`, forcing provenance, and an
-`input/` copy of the issue #85 manifest and tapes. The validator pins exact
-chronology, identity, dimensions, required driver/state fields, input equality,
-zero direct input, provenance, and every product checksum.
+column products, four compact year-21 initial-pool files,
+`casa_forced_output_manifest.json`, forcing provenance, and an `input/` copy
+of the issue #85 manifest and tapes. The validator pins exact chronology,
+identity, dimensions, required driver/state fields, input equality, zero
+direct input, the accepted restart digest, and every product and initial-state
+checksum.
 
 ## Bounded verification
 

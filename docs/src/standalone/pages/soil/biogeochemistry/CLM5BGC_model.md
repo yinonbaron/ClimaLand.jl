@@ -99,6 +99,18 @@ contain all prognostic CASA and CLM5BGC pools, including CLM's truncation
 accumulator; reconstructing the same model and cache therefore resumes the
 same half-hour sequence.
 
+## Diagnostics
+
+`default_diagnostics` supports standalone `CLM5BGCSoilModel`, fixed-interval
+`CASAPlantCLM5BGCSoilModel`, and native
+`CASAPlantEnergyHydrologyCLM5BGCSoilModel` configurations. The long set
+combines CASA plant stocks and fluxes (`casa_plant_*`), every CLM5BGC pool and
+process field (`clm5bgc_soil_*`), and mapped litter and carbon-budget residuals
+(`casa_clm5bgc_*`). Native models also include EnergyHydrology diagnostics such
+as `swc`, `si`, `sie`, and `tsoil`. Use `output_vars = :long` for the full set;
+`:short` retains the highlighted plant and soil fields plus coupling
+diagnostics.
+
 ## Rate modifiers
 
 CLM multiplies every base decomposition rate constant by four dimensionless

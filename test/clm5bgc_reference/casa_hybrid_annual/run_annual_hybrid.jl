@@ -24,7 +24,8 @@ const PlantCASA = ClimaLand.Vegetation.CASA
 
 function required_environment(name)
     value = get(ENV, name, "")
-    isempty(value) && error("required annual hybrid environment variable $name is unset")
+    isempty(value) &&
+        error("required annual hybrid environment variable $name is unset")
     return abspath(value)
 end
 
@@ -33,7 +34,8 @@ function canonical_variable(dataset, name, dimensions)
     actual = String.(NCDatasets.dimnames(variable))
     Set(actual) == Set(dimensions) && length(actual) == length(dimensions) ||
         error("$name dimensions are $(Tuple(actual)); expected $dimensions")
-    permutation = map(dimension -> only(findall(==(dimension), actual)), dimensions)
+    permutation =
+        map(dimension -> only(findall(==(dimension), actual)), dimensions)
     values = Float64.(NCDatasets.nomissing(Array(variable)))
     return permutedims(values, permutation)
 end
@@ -60,6 +62,40 @@ function tape_path_for_site(manifest_path, site)
     CASALitterTape.sha256sum(path) == lowercase(record["sha256"]) ||
         error("annual CASA tape checksum mismatch for $site")
     return path
+end
+
+function validated_casa_site_provenance(manifest_path, receipt)
+    manifest = TOML.parsefile(manifest_path)
+    scope = get(manifest, "provenance_scope", "shared")
+    receipt["casa_provenance_scope"] == scope || error(
+        "annual receipt CASA provenance scope differs from the litter manifest",
+    )
+    return map(manifest["site"]) do record
+        site = record["id"]
+        provenance =
+            scope == "shared" ? manifest["provenance"] : record["provenance"]
+        checkpoint = provenance["initial_checkpoint"]
+        checkpoint["source"] ==
+        receipt["casa_initial_checkpoint_source_$site"] ||
+            error("$site CASA checkpoint source changed after validation")
+        lowercase(checkpoint["sha256"]) ==
+        receipt["casa_initial_checkpoint_sha256_$site"] ||
+            error("$site CASA checkpoint checksum changed after validation")
+        Dict(
+            "site" => site,
+            "initial_checkpoint" => Dict(
+                "source" => checkpoint["source"],
+                "sha256" => lowercase(checkpoint["sha256"]),
+            ),
+            "forcing" => [
+                Dict(
+                    "source" => item["source"],
+                    "sha256" => lowercase(item["sha256"]),
+                ) for item in provenance["forcing"]
+            ],
+            "calendar_alignment" => provenance["calendar_alignment"],
+        )
+    end
 end
 
 function load_tape(manifest_path, site)
@@ -90,11 +126,8 @@ function natural_column(dataset)
 end
 
 function layer_time(dataset, name, layer_dimension, layers, column)
-    values = canonical_variable(
-        dataset,
-        name,
-        ("time", layer_dimension, "column"),
-    )
+    values =
+        canonical_variable(dataset, name, ("time", layer_dimension, "column"))
     return permutedims(values[:, 1:layers, column])
 end
 
@@ -117,8 +150,13 @@ function load_annual_fixture(bundle, litter_manifest, site)
             column = natural_column(dataset)
             for (pool, name) in enumerate(CLM_POOL_NAMES)
                 reference_pools[pool, :, destination] .=
-                    layer_time(dataset, name * "C_vr", "levsoi", layers, column) ./
-                    1000
+                    layer_time(
+                        dataset,
+                        name * "C_vr",
+                        "levsoi",
+                        layers,
+                        column,
+                    ) ./ 1000
                 output_transport =
                     layer_time(
                         dataset,
@@ -133,7 +171,9 @@ function load_annual_fixture(bundle, litter_manifest, site)
                     expected_transport;
                     rtol = 64eps(Float64),
                     atol = 0,
-                ) || error("$site day $day transported boundary differs from CASA tape")
+                ) || error(
+                    "$site day $day transported boundary differs from CASA tape",
+                )
                 direct = layer_time(
                     dataset,
                     name * "C_EXT_DIRECT_vr",
@@ -205,10 +245,7 @@ function advance_euler!(Y, dY, model, dt)
     return Y
 end
 
-function pool_vector_field_matrix(field)
-    values = vec(Array(parent(field)))
-    return reduce(hcat, values)
-end
+pool_vector_field_matrix(field) = Array(parent(field))
 
 function assert_driver(field, expected, label)
     actual = vec(Array(parent(field)))
@@ -238,17 +275,19 @@ function run_annual_site(setup, fixture, receipt)
             error("annual_hybrid_site_setup must define `$property`")
     end
     lowercase(String(setup.accepted_restart_sha256)) ==
-    receipt["accepted_restart_sha256"] ||
-        error("annual provider does not initialize from the accepted ten-day restart")
+    receipt["accepted_restart_sha256"] || error(
+        "annual provider does not initialize from the accepted ten-day restart",
+    )
+    site = String(fixture.site)
     lowercase(String(setup.casa_initial_checkpoint_sha256)) ==
-    receipt["casa_initial_checkpoint_sha256"] ||
-        error("annual provider CASA checkpoint differs from the validated litter tape")
+    receipt["casa_initial_checkpoint_sha256_$site"] || error(
+        "annual provider CASA checkpoint differs from the validated litter tape",
+    )
     setup.independent_casa_source == receipt["independent_casa_source"] ||
         error("annual provider CASA source differs from the validated manifest")
     model = setup.model
-    model isa ClimaLand.CASAPlantCLM5BGCSoilModel || error(
-        "annual provider must return a public CASAPlantCLM5BGCSoilModel",
-    )
+    model isa ClimaLand.CASAPlantCLM5BGCSoilModel ||
+        error("annual provider must return a public CASAPlantCLM5BGCSoilModel")
     PlantCASA.transition_interval(model.casa_plant.temporal_mode) == 1800 ||
         error("annual hybrid model must use CASA FixedInterval(1800)")
     model.clm5bgc_soil.geometry.thickness == fixture.thickness ||
@@ -269,13 +308,15 @@ function run_annual_site(setup, fixture, receipt)
     for record in 1:records
         setup.set_record!(record)
         tendency!(dY, Y, p, (record - 1) * 1800.0)
-        actual_input = pool_vector_field_matrix(
-            p.clm5bgc_soil.transported_carbon_input,
-        )
-        expected_input = permutedims(
-            reverse(fixture.transported[:, :, record]; dims = 1),
-        )
-        isapprox(actual_input, expected_input; rtol = 64eps(Float64), atol = 0) ||
+        actual_input =
+            pool_vector_field_matrix(p.clm5bgc_soil.transported_carbon_input)
+        expected_input = reverse(fixture.transported[:, :, record]; dims = 1)
+        isapprox(
+            actual_input,
+            expected_input;
+            rtol = 64eps(Float64),
+            atol = 0,
+        ) ||
             error("annual integrated litter boundary differs at record $record")
         all(iszero, Array(parent(p.clm5bgc_soil.direct_carbon_input))) ||
             error("annual integrated direct input is nonzero at record $record")
@@ -328,7 +369,7 @@ function run_annual_site(setup, fixture, receipt)
         advance_euler!(Y, dY, model, 1800.0)
         for (pool, variable) in enumerate(POOL_VARIABLES)
             actual_pools[pool, :, record] .= reverse(
-                vec(Array(parent(getproperty(Y.clm5bgc_soil, variable))),
+                vec(Array(parent(getproperty(Y.clm5bgc_soil, variable)))),
             )
         end
     end
@@ -360,7 +401,8 @@ function validate_external_inputs(bundle, litter_manifest, gate, output)
         ("litter_manifest_path", "litter_manifest_sha256"),
         ("gate_report_path", "gate_report_sha256"),
     )
-        CASACLM5BGCHybridAnnual.sha256sum(values[path_key]) == values[sha_key] ||
+        CASACLM5BGCHybridAnnual.sha256sum(values[path_key]) ==
+        values[sha_key] ||
             error("validated annual input changed after validation")
     end
     return receipt, values
@@ -375,7 +417,8 @@ function main()
     mkpath(output)
     receipt_path, receipt =
         validate_external_inputs(bundle, litter_manifest, gate, output)
-    litter_validation = CASALitterTape.validate_litter_tape_bundle(litter_manifest)
+    litter_validation =
+        CASALitterTape.validate_litter_tape_bundle(litter_manifest)
     litter_validation.valid || error(
         "annual CASA litter bundle is invalid: $(join(litter_validation.errors, "; "))",
     )
@@ -396,8 +439,10 @@ function main()
         gate_report_path = receipt["gate_report_path"],
         input_receipt_path = receipt_path,
         restart_sha256 = receipt["accepted_restart_sha256"],
-        casa_initial_checkpoint_sha256 =
-            receipt["casa_initial_checkpoint_sha256"],
+        casa_site_provenance = validated_casa_site_provenance(
+            litter_manifest,
+            receipt,
+        ),
         forcing_provenance_path = normpath(
             joinpath(bundle, receipt["forcing_provenance_source"]),
         ),
@@ -405,11 +450,10 @@ function main()
         reference_run_provenance_path = normpath(
             joinpath(bundle, receipt["reference_run_provenance_source"]),
         ),
-        reference_run_provenance_sha256 =
-            receipt["reference_run_provenance_sha256"],
+        reference_run_provenance_sha256 = receipt["reference_run_provenance_sha256"],
         independent_casa_source = receipt["independent_casa_source"],
     )
     println(report_path)
 end
 
-abspath(PROGRAM_FILE) == @__FILE__ && main()
+abspath(PROGRAM_FILE) == abspath(@__FILE__) && main()

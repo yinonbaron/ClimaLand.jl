@@ -190,7 +190,12 @@ def validate_driver_manifest(root):
     path = os.path.join(root, DRIVER_MANIFEST)
     manifest = load_json(path)
     require_contract_header(manifest, DRIVER_SCHEMA)
-    for name in ("restart_sha256", "forcing_provenance_sha256"):
+    for name in (
+        "restart_sha256",
+        "forcing_provenance_sha256",
+        "source_fortran_manifest_sha256",
+        "casa_manifest_sha256",
+    ):
         require_sha(manifest.get(name), name)
     if not isinstance(manifest.get("restart_source"), str) or not manifest[
         "restart_source"
@@ -199,6 +204,15 @@ def validate_driver_manifest(root):
     provenance_path = os.path.join(root, manifest["forcing_provenance"])
     if sha256(provenance_path) != manifest["forcing_provenance_sha256"]:
         raise ValueError("forcing provenance checksum mismatch")
+    source_manifest_path = os.path.join(root, manifest["source_fortran_manifest"])
+    if sha256(source_manifest_path) != manifest["source_fortran_manifest_sha256"]:
+        raise ValueError("Fortran source manifest checksum mismatch")
+    source_manifest = load_json(source_manifest_path)
+    if (
+        source_manifest.get("casa_manifest", {}).get("sha256")
+        != manifest["casa_manifest_sha256"]
+    ):
+        raise ValueError("Fortran source and driver CASA manifest checksums differ")
     entries = manifest.get("files", [])
     identities = [(entry.get("site"), entry.get("day")) for entry in entries]
     if identities != expected_driver_entries():
@@ -226,6 +240,20 @@ def validate_two_day_report(path, expected_sha):
         report = tomllib.load(stream)
     if report.get("schema") != TWO_DAY_SCHEMA:
         raise ValueError("unexpected two-day report schema")
+    if report.get("accepted") is not True:
+        raise ValueError("two-day report was not accepted")
+    if report.get("violations") != []:
+        raise ValueError("two-day report contains acceptance violations")
+    sites = report.get("site")
+    if not isinstance(sites, list) or [site.get("site") for site in sites] != list(SITES):
+        raise ValueError("two-day report sites are absent or not in canonical order")
+    for site in sites:
+        if site.get("accepted") is not True:
+            raise ValueError(f"two-day report site {site.get('site')} was not accepted")
+        if site.get("violations") != []:
+            raise ValueError(
+                f"two-day report site {site.get('site')} contains acceptance violations"
+            )
     if report.get("interval_seconds") != INTERVAL or report.get("record_count") != 96:
         raise ValueError("two-day report dimensions changed")
     if report.get("tolerance_source") != TOLERANCE_SOURCE:

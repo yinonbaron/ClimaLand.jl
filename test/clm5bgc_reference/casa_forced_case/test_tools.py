@@ -33,8 +33,7 @@ class ForcedCaseToolsTest(unittest.TestCase):
         self.expected, records = self._write_tapes()
         self._write_manifest(records)
         self._write_history()
-        with open(self.restart_path, "wb") as stream:
-            stream.write(b"accepted synthetic year-21 restart")
+        self._write_restart()
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -85,11 +84,56 @@ class ForcedCaseToolsTest(unittest.TestCase):
     def _write_manifest(self, records):
         with open(self.manifest_path, "w", encoding="ascii") as stream:
             stream.write("interval_seconds = 1800.0\n")
-            for site, path, digest in records:
+            locations = ((70, 111), (56, 2), (48, 121), (83, 41))
+            cell_ids = (10630, 152, 11568, 3923)
+            pfts = (12, 10, 2, 7)
+            for index, (site, path, digest) in enumerate(records):
                 stream.write("\n[[site]]\n")
                 stream.write(f'id = "{site}"\n')
                 stream.write(f'tape = "{path}"\n')
                 stream.write(f'sha256 = "{digest}"\n')
+                stream.write(f"cell_id = {cell_ids[index]}\n")
+                stream.write(f"pft = {pfts[index]}\n")
+                stream.write(f"grid_i = {locations[index][1]}\n")
+                stream.write(f"grid_j = {locations[index][0]}\n")
+                for role in (
+                    "meteorology",
+                    "soil",
+                    "casa_c_parameters",
+                    "phenology",
+                    "fixture_manifest",
+                    "checkpoint_bundle",
+                ):
+                    asset = os.path.join(self.root, f"{site}_{role}.dat")
+                    with open(asset, "wb") as output:
+                        output.write(f"{site}:{role}".encode("ascii"))
+                    stream.write("[[site.forcing_assets]]\n")
+                    stream.write(f'role = "{role}"\n')
+                    stream.write(f'path = "{asset}"\n')
+                    stream.write(f'sha256 = "{sha256(asset)}"\n')
+
+    def _write_restart(self):
+        locations = ((69, 110), (55, 1), (47, 120), (82, 40))
+        with nc.Dataset(self.restart_path, "w") as dataset:
+            dataset.createDimension("column", len(locations))
+            dataset.createDimension("levgrnd", 25)
+            dataset.createVariable("cols1d_ixy", "i4", ("column",))[:] = [
+                i + 1 for _, i in locations
+            ]
+            dataset.createVariable("cols1d_jxy", "i4", ("column",))[:] = [
+                j + 1 for j, _ in locations
+            ]
+            dataset.createVariable("cols1d_ityplun", "i4", ("column",))[:] = 1
+            dataset.createVariable("cols1d_ityp", "i4", ("column",))[:] = 1
+            dataset.createVariable("cols1d_active", "i4", ("column",))[:] = 1
+            for pool_index, pool in enumerate(CLM_POOLS, start=1):
+                values = dataset.createVariable(
+                    f"{pool.lower()}c_vr", "f8", ("column", "levgrnd")
+                )
+                for site_index in range(len(locations)):
+                    values[site_index, :] = (
+                        pool_index * 100 + site_index * 10 + np.arange(25)
+                    )
 
     def _write_history(self):
         locations = ((69, 110), (55, 1), (47, 120), (82, 40))
@@ -177,11 +221,49 @@ class ForcedCaseToolsTest(unittest.TestCase):
             self.manifest_path,
             self.sites_path,
             self.provenance_path,
+            self.restart_path,
             output_dir,
         )
         validated = validate_bundle(output_manifest)
         self.assertEqual(validated["restart_sha256"], restart_digest)
         self.assertEqual(len(validated["products"]), 4)
+        for site_index, product in enumerate(validated["products"]):
+            self.assertIn("initial_state", product)
+            initial_path = os.path.join(output_dir, product["initial_state"])
+            with nc.Dataset(initial_path) as initial:
+                self.assertEqual(
+                    initial.schema,
+                    "climaland-casa-clm5bgc-initial-state-v1",
+                )
+                self.assertEqual(initial.site_id, product["site"])
+                self.assertEqual(initial.restart_sha256, restart_digest)
+                self.assertEqual(
+                    initial["carbon_pool"].shape,
+                    (len(CLM_POOLS), NLAYER),
+                )
+                self.assertEqual(
+                    initial["carbon_pool"][0, 0],
+                    100 + site_index * 10,
+                )
+
+    def test_staging_rejects_missing_role_preserving_assets(self):
+        with open(self.manifest_path, encoding="ascii") as stream:
+            contents = stream.read()
+        contents = contents.replace(
+            'role = "phenology"',
+            'role = "meteorology"',
+            1,
+        )
+        with open(self.manifest_path, "w", encoding="ascii") as stream:
+            stream.write(contents)
+        with self.assertRaisesRegex(ValueError, "forcing asset roles"):
+            stage(
+                self.manifest_path,
+                self.sites_path,
+                self.runtime_path,
+                self.provenance_path,
+            )
+
 
     def test_bad_restart_digest_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "restart checksum mismatch"):

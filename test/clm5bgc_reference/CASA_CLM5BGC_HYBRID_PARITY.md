@@ -21,18 +21,18 @@ transported CASA boundary, zero direct input, and finite environmental
 drivers. It then checks the recorded seven-pool trajectory, respiration,
 inventory, minimum, and consecutive-step column budget.
 
-The reduced bundle intentionally records the accepted restart digest rather
-than duplicating the full restart, and a CASA litter tape cannot reconstruct a
-plant state or its held daily drivers. A complete public integrated rerun must
-therefore also set `CLIMALAND_CASA_CLM5BGC_PLANT_PROVIDER` to a Julia provider
-backed by the independently validated CASA checkpoint, forcing, and accepted
-CLM restart. The file must define
-`hybrid_site_setup(site, reference)`, returning a named tuple with the public
-integrated `model` and an `initialize_state!(Y)` callback; the model's
-prescribed drivers must read the same end-of-step environmental records in
-`reference`. Until those external scientific assets exist, the harness reports
-that upstream regeneration is blocked and does not infer plant state from the
-litter tape or claim that the real integrated trajectory ran.
+The reduced bundle carries compact per-site pool states extracted from the
+accepted year-21 restart; it records the full restart digest without
+duplicating that 576 MiB source. The checked-in
+`casa_forced_case/hybrid_site_provider.jl` is used automatically. It verifies
+the #85 manifest's pinned CASA provider, checkpoint, coverage grid, and
+role-preserving forcing hashes, reconstructs the public
+`CASAPlantCLM5BGCSoilModel`, and prescribes the reduced Fortran drivers at
+their recorded endpoints. `CLIMALAND_CASA_CLM5BGC_PLANT_PROVIDER` remains an
+explicit development override, not a requirement for the production path.
+Missing or changed scientific assets fail the run; the harness does not infer
+plant state from litter fluxes and does not claim that real parity ran until
+the #85 tape and #86 bundle exist.
 
 A completed external run writes
 `casa_clm5bgc_two_day_hybrid_report.toml` (schema

@@ -53,12 +53,46 @@ receives:
 --start-time-seconds SECONDS --output YEAR_DIRECTORY
 ```
 
+The bundled `run_native_year.sh` is that executable. It launches the checked-in
+Julia runner in the repository `.buildkite` environment. The forcing-cycle
+manifest must use schema `climaland-casa-clm5bgc-native-forcing-cycle-v1`,
+declare the `365_day` calendar and canonical four-site order, and pin a Julia
+site-provider source file by path and SHA-256. That source defines
+`native_year_site_setup(site, forcing_manifest, config)` and returns a named
+tuple containing the public continuous `CASAPlantEnergyHydrologyModel` and an
+exact-day-dividing `dt_seconds`. The provider owns the real per-site domain,
+parameters, atmospheric and radiative forcing drivers, prescribed FPI and
+anoxia drivers, and the repeating no-leap forcing data.
+
+A setup that owns files or other resources may also return `close!`; the runner
+calls it exactly once in a `finally` block after that site succeeds or fails.
+
+The Julia runner owns the standard `LandSimulation` lifecycle: ARS111 IMEX
+integration, the native driver and active-layer callbacks, daily state and flux
+sampling, and standard ClimaLand HDF5 checkpoint reads and writes. It rejects
+the wrong model family, temporal mode, scientific policy, checksum, calendar,
+site order, timestep, or restart representation before emitting evidence.
+
 It must use the standard ClimaLand IMEX lifecycle and write
 `year_manifest.json`, a checksummed runner-provenance receipt, four checksummed
 HDF5 restart states plus `restart_bundle.json`, and one checksummed diagnostic
-JSON per canonical site. The supplied `synthetic_year_runner.py` implements the
-artifact contract only for tests; it does not run Julia or create scientific
-evidence.
+JSON per canonical site. The provenance-v2 receipt pins the Git HEAD together
+with checksummed copies of the exact porcelain-v1 worktree status and full
+binary tracked diff against HEAD. It also records sorted SHA-256 hashes for
+untracked Julia, Python, Fortran, C/C++, shell, notebook, configuration, and
+Markdown source. This distinguishes execution from a dirty worktree from the
+clean HEAD commit. The runner rechecks the source state, runner, and provider
+after every native year and rejects evidence if any changed during execution.
+Year output must therefore be outside the ClimaLand checkout.
+
+The supplied `synthetic_year_runner.py` implements the artifact contract only
+for tests; it does not run Julia or create scientific evidence.
+
+Passing `workflow.py` validates chronology, checksums, diagnostic reductions,
+restart handoff, and the declared policy. By itself it does not show that real
+forcing was supplied, that the provider represents the intended sites, or that
+a scientifically accepted relaxation or production run occurred. Those claims
+require the pinned real forcing/provider/restart assets and accepted #89 input.
 
 Each diagnostic records its surface-to-bedrock layer and face geometry,
 including layer centers and thicknesses, face depths, bedrock depth, and the

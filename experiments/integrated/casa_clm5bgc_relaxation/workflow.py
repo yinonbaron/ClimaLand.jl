@@ -83,8 +83,27 @@ DIAGNOSTIC_SCHEMA = "climaland-casa-clm5bgc-native-diagnostics-v1"
 DRIFT_SCHEMA = "climaland-casa-clm5bgc-annual-drift-v1"
 REPORT_SCHEMA = "climaland-casa-clm5bgc-relaxation-report-v1"
 ANNUAL_SCHEMA = "climaland-casa-clm5bgc-hybrid-annual-v1"
+PROVENANCE_SCHEMA = "climaland-casa-clm5bgc-native-runner-provenance-v2"
 SHA_PATTERN = "0123456789abcdef"
 HDF5_SIGNATURE = b"\x89HDF\r\n\x1a\n"
+SCIENTIFIC_SOURCE_EXTENSIONS = {
+    ".c",
+    ".cc",
+    ".cpp",
+    ".f",
+    ".f90",
+    ".h",
+    ".hpp",
+    ".ipynb",
+    ".jl",
+    ".json",
+    ".md",
+    ".py",
+    ".sh",
+    ".toml",
+    ".yaml",
+    ".yml",
+}
 
 MODEL_POLICY = {
     "model_type": "CASAPlantEnergyHydrologyModel",
@@ -175,6 +194,170 @@ def checked_artifact(base, record, label):
     if sha256(path) != record["sha256"]:
         raise ValueError(f"{label} checksum mismatch")
     return path
+
+
+def scientific_source(path):
+    return (
+        os.path.splitext(path)[1].lower() in SCIENTIFIC_SOURCE_EXTENSIONS
+        or os.path.basename(path).lower() == "makefile"
+    )
+
+
+def capture_git_source_state(output, root=None):
+    if root is None:
+        root = subprocess.check_output(
+            [
+                "git",
+                "-C",
+                os.path.dirname(os.path.abspath(__file__)),
+                "rev-parse",
+                "--show-toplevel",
+            ],
+            text=True,
+        ).strip()
+    root = os.path.abspath(root)
+    output = os.path.abspath(output)
+    if os.path.commonpath((root, output)) == root:
+        raise ValueError("year output must be outside the ClimaLand worktree")
+
+    revision = subprocess.check_output(
+        ["git", "-C", root, "rev-parse", "HEAD"], text=True
+    ).strip()
+    status = subprocess.check_output(
+        [
+            "git",
+            "-C",
+            root,
+            "-c",
+            "core.quotePath=false",
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+        ]
+    )
+    tracked_diff = subprocess.check_output(
+        [
+            "git",
+            "-C",
+            root,
+            "diff",
+            "--binary",
+            "--full-index",
+            "--no-ext-diff",
+            "--no-textconv",
+            "HEAD",
+            "--",
+        ]
+    )
+    untracked = subprocess.check_output(
+        ["git", "-C", root, "ls-files", "--others", "--exclude-standard", "-z"]
+    )
+    untracked_paths = sorted(
+        os.fsdecode(path) for path in untracked.split(b"\0") if path
+    )
+    source_records = [
+        {"path": path, "sha256": sha256(os.path.join(root, path))}
+        for path in untracked_paths
+        if scientific_source(path) and os.path.isfile(os.path.join(root, path))
+    ]
+
+    os.makedirs(output, exist_ok=True)
+    status_path = os.path.join(output, "source_state_status.txt")
+    diff_path = os.path.join(output, "source_state_tracked.diff")
+    with open(status_path, "wb") as stream:
+        stream.write(status)
+    with open(diff_path, "wb") as stream:
+        stream.write(tracked_diff)
+
+    def artifact(path):
+        return {
+            "path": os.path.basename(path),
+            "sha256": sha256(path),
+            "bytes": os.path.getsize(path),
+        }
+
+    return {
+        "head_revision": revision,
+        "dirty": bool(status),
+        "status_porcelain_v1": artifact(status_path),
+        "tracked_diff": artifact(diff_path),
+        "untracked_scientific_sources": source_records,
+    }
+
+
+def checked_source_state_artifact(base, record, label):
+    if not isinstance(record, dict) or set(record) != {"path", "sha256", "bytes"}:
+        raise ValueError(f"{label} artifact record changed")
+    path = checked_artifact(base, record, label)
+    base = os.path.abspath(base)
+    path = os.path.abspath(path)
+    if os.path.commonpath((base, path)) != base:
+        raise ValueError(f"{label} artifact escapes the year directory")
+    byte_count = record.get("bytes")
+    if (
+        not isinstance(byte_count, int)
+        or isinstance(byte_count, bool)
+        or byte_count < 0
+        or os.path.getsize(path) != byte_count
+    ):
+        raise ValueError(f"{label} byte count changed")
+    return path
+
+
+def validate_runner_source_state(base, provenance):
+    source_state = provenance.get("source_state")
+    if not isinstance(source_state, dict):
+        raise ValueError("native runner provenance omits source_state")
+    revision = source_state.get("head_revision")
+    if (
+        not isinstance(revision, str)
+        or len(revision) not in (40, 64)
+        or any(character not in SHA_PATTERN for character in revision)
+    ):
+        raise ValueError("invalid native runner Git revision")
+    if provenance.get("climaland_revision") != revision:
+        raise ValueError("native runner Git revision linkage changed")
+    dirty = source_state.get("dirty")
+    if not isinstance(dirty, bool):
+        raise ValueError("native runner dirty state is not Boolean")
+
+    status_path = checked_source_state_artifact(
+        base, source_state.get("status_porcelain_v1"), "source status"
+    )
+    diff_path = checked_source_state_artifact(
+        base, source_state.get("tracked_diff"), "tracked source diff"
+    )
+    with open(status_path, "rb") as stream:
+        status = stream.read()
+    with open(diff_path, "rb") as stream:
+        tracked_diff = stream.read()
+    if bool(status) != dirty:
+        raise ValueError("native runner dirty state contradicts source status")
+
+    records = source_state.get("untracked_scientific_sources")
+    if not isinstance(records, list):
+        raise ValueError("untracked scientific source records are absent")
+    paths = []
+    for record in records:
+        if not isinstance(record, dict) or set(record) != {"path", "sha256"}:
+            raise ValueError("invalid untracked scientific source record")
+        path = record["path"]
+        if (
+            not isinstance(path, str)
+            or not path
+            or os.path.isabs(path)
+            or os.path.normpath(path) != path
+            or path == ".."
+            or path.startswith("../")
+            or not scientific_source(path)
+        ):
+            raise ValueError("invalid untracked scientific source path")
+        require_sha(record["sha256"], f"untracked scientific source {path}")
+        paths.append(path)
+    if paths != sorted(set(paths)):
+        raise ValueError("untracked scientific source records are not sorted and unique")
+    if not dirty and (tracked_diff or records):
+        raise ValueError("clean source state contains dirty source evidence")
 
 
 def validate_annual_evidence(path, expected_sha):
@@ -742,12 +925,19 @@ def validate_year_manifest(path, config_path, config, phase, year, input_sha, an
         base, manifest.get("runner_provenance"), "native runner provenance"
     )
     provenance = load_json(provenance_path)
-    if provenance.get("schema") != "climaland-casa-clm5bgc-native-runner-provenance-v1":
+    if provenance.get("schema") != PROVENANCE_SCHEMA:
         raise ValueError("unexpected native runner provenance schema")
-    for key in ("runner_source", "climaland_revision", "julia_version"):
+    for key in (
+        "runner_source",
+        "site_provider",
+        "climaland_revision",
+        "julia_version",
+    ):
         if not isinstance(provenance.get(key), str) or not provenance[key].strip():
             raise ValueError(f"native runner provenance omits {key}")
     require_sha(provenance.get("runner_source_sha256"), "native runner source")
+    require_sha(provenance.get("site_provider_sha256"), "native site provider source")
+    validate_runner_source_state(base, provenance)
     if provenance.get("model_policy") != MODEL_POLICY:
         raise ValueError("runner model provenance changed")
     if provenance.get("active_layer_policy") != ACTIVE_LAYER_POLICY:

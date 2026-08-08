@@ -1,0 +1,40 @@
+schema = "climaland-casa-prehistorical-checkpoints"
+schema_version = 1
+source_root = "/gpfs01/work/yinonmb/climaland-linux-reference/biogeochem_testbed"
+source_commit = "27ae1a0b673411642cd780ecad66d1c8f84e6a58"
+data_root = "/gpfs01/work/yinonmb/DATASERVER/model/CLM5/testbed_input_wieder_2023"
+output_directory = "/gpfs01/work/yinonmb/climaland-casa-clm5bgc/four_site_checkpoints"
+handoff_stage = "normal_spin"
+
+[driver_archive]
+filename = "INPUT_GSWP3_CLM5dev110_hist.tar.gz"
+bytes = 13399060965
+md5 = "7b2a438bf095e1133fdf966327167171"
+
+[[site]]
+id = "temperate_freezethaw"
+cell_id = 10630
+pft = 12
+grid_i = 111
+grid_j = 70
+
+[[site]]
+id = "semiarid_drydown"
+cell_id = 152
+pft = 10
+grid_i = 2
+grid_j = 56
+
+[[site]]
+id = "wet_tropical"
+cell_id = 11568
+pft = 2
+grid_i = 121
+grid_j = 48
+
+[[site]]
+id = "boreal_permafrost"
+cell_id = 3923
+pft = 7
+grid_i = 41
+grid_j = 83

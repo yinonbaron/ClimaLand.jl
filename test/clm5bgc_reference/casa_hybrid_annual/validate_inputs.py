@@ -139,7 +139,7 @@ def validate_gate(gate_root, script_root):
 
 
 def validate_annual_manifest(
-    bundle, gate_report_path, clm_restart_sha, casa_checkpoint_sha, litter_path
+    bundle, gate_report_path, clm_restart_sha, casa_provenance, litter_path
 ):
     path = os.path.join(bundle, "annual_manifest.json")
     manifest = load_json(path)
@@ -153,14 +153,40 @@ def validate_annual_manifest(
         "site_order": list(SITES),
         "accepted_ten_day_gate_report_sha256": sha256(gate_report_path),
         "accepted_restart_sha256": clm_restart_sha,
-        "casa_initial_checkpoint_sha256": casa_checkpoint_sha,
         "litter_manifest_sha256": sha256(litter_path),
     }
     for key, value in expected.items():
         if manifest.get(key) != value:
             raise ValueError(f"annual manifest {key} does not match the input contract")
-    if clm_restart_sha == casa_checkpoint_sha:
-        raise ValueError("CASA checkpoint must be independent of the accepted CLM restart")
+
+    site_provenance = casa_provenance["site"]
+    for site in SITES:
+        checkpoint_sha = site_provenance[site]["initial_checkpoint"]["sha256"]
+        if clm_restart_sha == checkpoint_sha:
+            raise ValueError(
+                f"{site}: CASA checkpoint must be independent of the accepted CLM restart"
+            )
+    if casa_provenance["scope"] == "shared":
+        checkpoint_sha = site_provenance[SITES[0]]["initial_checkpoint"]["sha256"]
+        if manifest.get("casa_initial_checkpoint_sha256") != checkpoint_sha:
+            raise ValueError(
+                "annual manifest casa_initial_checkpoint_sha256 does not match the input contract"
+            )
+        if "casa_site_provenance" in manifest:
+            raise ValueError("shared CASA provenance must not be duplicated per site")
+    else:
+        if "casa_initial_checkpoint_sha256" in manifest:
+            raise ValueError(
+                "site-scoped CASA provenance cannot be collapsed to a singular checkpoint hash"
+            )
+        expected_site_provenance = [
+            {"site": site, **site_provenance[site]} for site in SITES
+        ]
+        if manifest.get("casa_site_provenance") != expected_site_provenance:
+            raise ValueError(
+                "annual manifest site-scoped CASA provenance does not match the litter tapes"
+            )
+
     forcing_source, forcing_sha = validate_provenance_artifact(
         bundle,
         manifest.get("forcing_provenance_source"),
@@ -359,6 +385,45 @@ def validate_history_bundle(bundle, manifest):
         raise ValueError("annual history does not contain four distinct site columns")
 
 
+def validate_tape_provenance(provenance, label):
+    if not isinstance(provenance, dict):
+        raise ValueError(f"{label} provenance is absent")
+    checkpoint = provenance.get("initial_checkpoint", {})
+    checkpoint_source = str(checkpoint.get("source", "")).strip()
+    if not checkpoint_source:
+        raise ValueError(f"{label} initial checkpoint source is absent")
+    checkpoint_sha = require_sha(
+        checkpoint.get("sha256"), f"{label} initial checkpoint"
+    )
+    forcing = provenance.get("forcing")
+    if not isinstance(forcing, list) or not forcing:
+        raise ValueError(f"{label} forcing provenance is absent")
+    normalized_forcing = []
+    for index, record in enumerate(forcing, start=1):
+        if not isinstance(record, dict):
+            raise ValueError(f"{label} forcing provenance entry {index} is malformed")
+        source = str(record.get("source", "")).strip()
+        if not source:
+            raise ValueError(f"{label} forcing source is absent")
+        normalized_forcing.append(
+            {
+                "source": source,
+                "sha256": require_sha(record.get("sha256"), f"{label} forcing"),
+            }
+        )
+    calendar_alignment = str(provenance.get("calendar_alignment", "")).strip()
+    if not calendar_alignment:
+        raise ValueError(f"{label} calendar alignment is absent")
+    return {
+        "initial_checkpoint": {
+            "source": checkpoint_source,
+            "sha256": checkpoint_sha,
+        },
+        "forcing": normalized_forcing,
+        "calendar_alignment": calendar_alignment,
+    }
+
+
 def validate_tapes(manifest_path):
     with open(manifest_path, "rb") as stream:
         manifest = tomllib.load(stream)
@@ -368,42 +433,46 @@ def validate_tapes(manifest_path):
         raise ValueError("CASA litter calendar is not 365_day")
     if manifest.get("interval_seconds") != float(INTERVAL):
         raise ValueError("CASA litter interval is not 1800 seconds")
-    provenance = manifest.get("provenance", {})
-    checkpoint = provenance.get("initial_checkpoint", {})
-    checkpoint_source = str(checkpoint.get("source", "")).strip()
-    if not checkpoint_source:
-        raise ValueError("CASA litter initial checkpoint source is absent")
-    checkpoint_sha = require_sha(
-        checkpoint.get("sha256"), "CASA initial checkpoint"
-    )
-    forcing = provenance.get("forcing")
-    if not isinstance(forcing, list) or not forcing:
-        raise ValueError("CASA litter forcing provenance is absent")
-    for record in forcing:
-        if not str(record.get("source", "")).strip():
-            raise ValueError("CASA litter forcing source is absent")
-        require_sha(record.get("sha256"), "CASA forcing")
 
     sites = manifest.get("site", [])
     if [site.get("id") for site in sites] != list(SITES):
         raise ValueError("CASA litter sites are absent or not in canonical order")
+    scope = manifest.get("provenance_scope", "shared")
+    if scope == "shared":
+        shared = validate_tape_provenance(manifest.get("provenance"), "CASA litter")
+        provenance_by_site = {site: shared for site in SITES}
+    elif scope == "site":
+        if "provenance" in manifest:
+            raise ValueError("site-scoped CASA litter provenance also defines shared provenance")
+        provenance_by_site = {
+            record["id"]: validate_tape_provenance(
+                record.get("provenance"), f"{record['id']} CASA litter"
+            )
+            for record in sites
+        }
+    else:
+        raise ValueError("CASA litter provenance scope is invalid")
+
     for site in sites:
+        site_id = site["id"]
+        provenance = provenance_by_site[site_id]
+        checkpoint = provenance["initial_checkpoint"]
         if site.get("record_count") != RECORDS or site.get("layer_count") != 20:
-            raise ValueError(f"{site.get('id')}: CASA tape is not one no-leap year")
+            raise ValueError(f"{site_id}: CASA tape is not one no-leap year")
         tape_path = bundle_path(
             os.path.dirname(manifest_path), site["tape"], "CASA tape"
         )
         if sha256(tape_path) != require_sha(site.get("sha256"), "CASA tape"):
-            raise ValueError(f"{site['id']}: CASA tape checksum mismatch")
+            raise ValueError(f"{site_id}: CASA tape checksum mismatch")
         with nc.Dataset(tape_path) as dataset:
-            if dataset.getncattr("site_id") != site["id"]:
-                raise ValueError(f"{site['id']}: CASA tape identity mismatch")
-            if dataset.getncattr("initial_checkpoint_source") != checkpoint_source:
-                raise ValueError(f"{site['id']}: CASA checkpoint source mismatch")
-            if dataset.getncattr("initial_checkpoint_sha256") != checkpoint_sha:
-                raise ValueError(f"{site['id']}: CASA checkpoint checksum mismatch")
+            if dataset.getncattr("site_id") != site_id:
+                raise ValueError(f"{site_id}: CASA tape identity mismatch")
+            if dataset.getncattr("initial_checkpoint_source") != checkpoint["source"]:
+                raise ValueError(f"{site_id}: CASA checkpoint source mismatch")
+            if dataset.getncattr("initial_checkpoint_sha256") != checkpoint["sha256"]:
+                raise ValueError(f"{site_id}: CASA checkpoint checksum mismatch")
             if tuple(dataset.getncattr("pool_names").split(",")) != TAPE_POOL_ORDER:
-                raise ValueError(f"{site['id']}: CASA tape pool order mismatch")
+                raise ValueError(f"{site_id}: CASA tape pool order mismatch")
             for dimension, expected in (
                 ("time", RECORDS),
                 ("layer", 20),
@@ -414,7 +483,7 @@ def validate_tapes(manifest_path):
                     or len(dataset.dimensions[dimension]) != expected
                 ):
                     raise ValueError(
-                        f"{site['id']}: CASA tape {dimension} dimension mismatch"
+                        f"{site_id}: CASA tape {dimension} dimension mismatch"
                     )
             expected_variables = {
                 "time": ("time",),
@@ -426,17 +495,34 @@ def validate_tapes(manifest_path):
                     name not in dataset.variables
                     or dataset.variables[name].dimensions != dimensions
                 ):
-                    raise ValueError(f"{site['id']}: CASA tape {name} schema mismatch")
+                    raise ValueError(f"{site_id}: CASA tape {name} schema mismatch")
             expected_time = np.arange(1, RECORDS + 1, dtype=np.float64) * INTERVAL
             if not np.array_equal(dataset.variables["time"][:], expected_time):
-                raise ValueError(f"{site['id']}: CASA tape chronology is not contiguous")
+                raise ValueError(f"{site_id}: CASA tape chronology is not contiguous")
             transported = dataset.variables["transported_carbon_input"][:]
             direct = dataset.variables["direct_carbon_input"][:]
             if not unmasked_finite(transported) or not unmasked_finite(direct):
-                raise ValueError(f"{site['id']}: CASA tape contains invalid carbon input")
+                raise ValueError(f"{site_id}: CASA tape contains invalid carbon input")
             if not np.all(direct == 0):
-                raise ValueError(f"{site['id']}: direct carbon input is not zero")
-    return checkpoint_source, checkpoint_sha
+                raise ValueError(f"{site_id}: direct carbon input is not zero")
+    return {"scope": scope, "site": provenance_by_site}
+
+
+def provenance_receipt_values(casa_provenance):
+    values = {"casa_provenance_scope": casa_provenance["scope"]}
+    for site in SITES:
+        provenance = casa_provenance["site"][site]
+        checkpoint = provenance["initial_checkpoint"]
+        values[f"casa_initial_checkpoint_source_{site}"] = checkpoint["source"]
+        values[f"casa_initial_checkpoint_sha256_{site}"] = checkpoint["sha256"]
+        values[f"casa_forcing_provenance_json_{site}"] = json.dumps(
+            provenance["forcing"], sort_keys=True, separators=(",", ":")
+        )
+    if casa_provenance["scope"] == "shared":
+        checkpoint = casa_provenance["site"][SITES[0]]["initial_checkpoint"]
+        values["casa_initial_checkpoint_source"] = checkpoint["source"]
+        values["casa_initial_checkpoint_sha256"] = checkpoint["sha256"]
+    return values
 
 
 def write_receipt(path, values):
@@ -457,36 +543,31 @@ def main():
     root = os.path.dirname(os.path.abspath(__file__))
     try:
         gate_report, clm_restart_sha = validate_gate(args.gate, root)
-        casa_checkpoint_source, casa_checkpoint_sha = validate_tapes(
-            args.litter_manifest
-        )
+        casa_provenance = validate_tapes(args.litter_manifest)
         annual_manifest, annual, forcing, reference = validate_annual_manifest(
             args.annual_bundle,
             gate_report,
             clm_restart_sha,
-            casa_checkpoint_sha,
+            casa_provenance,
             args.litter_manifest,
         )
         validate_history_bundle(args.annual_bundle, annual)
-        write_receipt(
-            args.receipt,
-            {
-                "annual_manifest_path": os.path.abspath(annual_manifest),
-                "annual_manifest_sha256": sha256(annual_manifest),
-                "litter_manifest_path": os.path.abspath(args.litter_manifest),
-                "litter_manifest_sha256": sha256(args.litter_manifest),
-                "gate_report_path": os.path.abspath(gate_report),
-                "gate_report_sha256": sha256(gate_report),
-                "accepted_restart_sha256": clm_restart_sha,
-                "casa_initial_checkpoint_source": casa_checkpoint_source,
-                "casa_initial_checkpoint_sha256": casa_checkpoint_sha,
-                "forcing_provenance_source": forcing[0],
-                "forcing_provenance_sha256": forcing[1],
-                "reference_run_provenance_source": reference[0],
-                "reference_run_provenance_sha256": reference[1],
-                "independent_casa_source": annual["independent_casa_source"],
-            },
-        )
+        receipt_values = {
+            "annual_manifest_path": os.path.abspath(annual_manifest),
+            "annual_manifest_sha256": sha256(annual_manifest),
+            "litter_manifest_path": os.path.abspath(args.litter_manifest),
+            "litter_manifest_sha256": sha256(args.litter_manifest),
+            "gate_report_path": os.path.abspath(gate_report),
+            "gate_report_sha256": sha256(gate_report),
+            "accepted_restart_sha256": clm_restart_sha,
+            "forcing_provenance_source": forcing[0],
+            "forcing_provenance_sha256": forcing[1],
+            "reference_run_provenance_source": reference[0],
+            "reference_run_provenance_sha256": reference[1],
+            "independent_casa_source": annual["independent_casa_source"],
+        }
+        receipt_values.update(provenance_receipt_values(casa_provenance))
+        write_receipt(args.receipt, receipt_values)
     except (
         KeyError,
         OSError,

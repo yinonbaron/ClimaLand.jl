@@ -30,11 +30,19 @@ const HYBRID_POOL_TOLERANCES = Dict(
     :c_soil_passive => 5e-13,
 )
 const HYBRID_RESPIRATION_TOLERANCE = 1e-14
+const HYBRID_BUDGET_TOLERANCE = 1e-15
+const HYBRID_NONNEGATIVITY_TOLERANCE = maximum(values(HYBRID_POOL_TOLERANCES))
 const HYBRID_INTERVAL = 1800.0
 const HYBRID_RECORDS = 96
 const HYBRID_BUNDLE_ENV = "CLIMALAND_CASA_CLM5BGC_TWO_DAY_BUNDLE"
 const HYBRID_PROVIDER_ENV = "CLIMALAND_CASA_CLM5BGC_PLANT_PROVIDER"
 const HYBRID_OUTPUT_ENV = "CLIMALAND_CASA_CLM5BGC_HYBRID_OUTPUT"
+const DEFAULT_HYBRID_PROVIDER = normpath(
+    joinpath(
+        @__DIR__,
+        "../clm5bgc_reference/casa_forced_case/hybrid_site_provider.jl",
+    ),
+)
 const HYBRID_REPORT_NAME = "casa_clm5bgc_two_day_hybrid_report.toml"
 const HYBRID_REPORT_SCHEMA = "climaland-casa-clm5bgc-hybrid-parity-v1"
 const HYBRID_CLAIM = "hybrid-model validation of the CASA litter boundary and downstream CLM5BGC component; not coupled-equilibrium validation"
@@ -212,7 +220,13 @@ function run_synthetic_hybrid_site(site, site_index)
     )
 end
 
-function run_integrated_steps(model, initial, start_time, records)
+function run_integrated_steps(
+    model,
+    initial,
+    start_time,
+    records;
+    update_forcing! = _ -> nothing,
+)
     Y, p, _ = ClimaLand.initialize(model)
     for component in ClimaLand.land_components(model)
         copy_component_state!(
@@ -221,11 +235,13 @@ function run_integrated_steps(model, initial, start_time, records)
             getproperty(model, component),
         )
     end
+    update_forcing!(start_time)
     ClimaLand.make_set_initial_cache(model)(p, Y, start_time)
     tendency! = ClimaLand.make_exp_tendency(model)
     dY = similar(Y)
     for record in 1:records
         time = start_time + (record - 1) * HYBRID_INTERVAL
+        update_forcing!(time)
         tendency!(dY, Y, p, time)
         advance_euler!(Y, dY, model, HYBRID_INTERVAL)
     end
@@ -292,6 +308,9 @@ function load_real_site(bundle, site)
     output_path = joinpath(bundle, "clm5bgc_casa_forced_$(site).nc")
     isfile(output_path) ||
         error("forced-output site file is missing: $output_path")
+    initial_path = joinpath(bundle, "clm5bgc_initial_$(site).nc")
+    isfile(initial_path) ||
+        error("initial-state site file is missing: $initial_path")
     casa_manifest_path = find_casa_manifest(bundle)
     casa_manifest = TOML.parsefile(casa_manifest_path)
     tape_record = only(
@@ -304,6 +323,7 @@ function load_real_site(bundle, site)
 
     tape = NCDatasets.NCDataset(tape_path)
     output = NCDatasets.NCDataset(output_path)
+    initial = NCDatasets.NCDataset(initial_path)
     try
         thickness = canonical_variable(tape, "layer_thickness", ("layer",))
         transported = canonical_variable(
@@ -311,6 +331,13 @@ function load_real_site(bundle, site)
             "transported_carbon_input",
             ("layer", "pool", "time"),
         )
+        active_layer =
+            Bool.(canonical_variable(tape, "active_layer", ("layer",)))
+        initial_pools =
+            reverse(
+                canonical_variable(initial, "carbon_pool", ("pool", "layer"));
+                dims = 2,
+            ) ./ 1000
         pools =
             zeros(Float64, CLM5BGC.N_POOLS, length(thickness), HYBRID_RECORDS)
         for (pool, name) in enumerate(HYBRID_CLM_POOL_NAMES)
@@ -353,11 +380,30 @@ function load_real_site(bundle, site)
             ("time", "levsoi", "column"),
         )
         sand_fraction = permutedims(reverse(sand_fraction[:, :, 1]; dims = 2))
+        clay_fraction = canonical_variable(
+            output,
+            "PCT_CLAY_vr",
+            ("time", "levsoi", "column"),
+        )
+        clay_fraction = permutedims(reverse(clay_fraction[:, :, 1]; dims = 2))
+        diffusivity = canonical_variable(
+            output,
+            "SOM_DIFFUS_COEF",
+            ("time", "levdcmp", "column"),
+        )
+        diffusivity = permutedims(
+            reverse(diffusivity[:, 1:length(thickness), 1]; dims = 2),
+        )
         return (;
             site,
             output_path,
             tape_path,
+            initial_path,
+            casa_manifest_path,
+            casa_site_record = tape_record,
             thickness,
+            active_layer,
+            initial_pools,
             transported,
             pools,
             respiration,
@@ -366,10 +412,13 @@ function load_real_site(bundle, site)
             anoxia,
             immobilization_fraction,
             sand_fraction,
+            clay_fraction,
+            diffusivity,
         )
     finally
         close(tape)
         close(output)
+        close(initial)
     end
 end
 
@@ -425,6 +474,7 @@ function run_real_integrated_site(setup, reference)
     integrated_Y, integrated_p, _ = ClimaLand.initialize(model)
     setup.initialize_state!(integrated_Y)
     initial = copy(integrated_Y)
+    setup.update_forcing!(0.0)
     ClimaLand.make_set_initial_cache(model)(integrated_p, integrated_Y, 0.0)
 
     standalone_Y, standalone_p, _ = ClimaLand.initialize(model.clm5bgc_soil)
@@ -453,6 +503,7 @@ function run_real_integrated_site(setup, reference)
 
     for record in 1:HYBRID_RECORDS
         start_time = (record - 1) * HYBRID_INTERVAL
+        setup.update_forcing!(start_time)
         integrated_tendency!(dY, integrated_Y, integrated_p, start_time)
 
         actual_input = pool_vector_field_matrix(
@@ -557,38 +608,75 @@ end
 
 function load_hybrid_provider(path)
     provider = Module(gensym(:CASACLM5BGCHybridProvider))
-    Base.include(provider, path)
+    loaded = Base.include(provider, path)
+    loaded isa Function && return loaded
     isdefined(provider, :hybrid_site_setup) ||
         error("hybrid provider must define hybrid_site_setup(site, reference)")
     return getfield(provider, :hybrid_site_setup)
 end
 
+function close_hybrid_setup!(setup)
+    hasproperty(setup, :close!) && setup.close!()
+    return nothing
+end
+
+function hybrid_site_report(result)
+    site = String(result.site)
+    violations = String[]
+    for variable in HYBRID_POOL_VARIABLES
+        tolerance = HYBRID_POOL_TOLERANCES[variable]
+        result.maximum_pool_error[variable] <= tolerance || push!(
+            violations,
+            "$site pool $variable absolute error exceeds tolerance",
+        )
+        result.maximum_standalone_error[variable] <= tolerance || push!(
+            violations,
+            "$site standalone $variable coupling error exceeds tolerance",
+        )
+    end
+    result.maximum_respiration_error <= HYBRID_RESPIRATION_TOLERANCE ||
+        push!(violations, "$site respiration absolute error exceeds tolerance")
+    result.maximum_inventory_error <= result.inventory_absolute_tolerance ||
+        push!(violations, "$site inventory absolute error exceeds tolerance")
+    result.minimum_pool >= -HYBRID_NONNEGATIVITY_TOLERANCE || push!(
+        violations,
+        "$site minimum pool violates the nonnegativity envelope",
+    )
+    result.maximum_budget_residual <= HYBRID_BUDGET_TOLERANCE ||
+        push!(violations, "$site budget residual exceeds tolerance")
+    result.checkpoint_restart_exact === true ||
+        push!(violations, "$site checkpoint restart is not exact")
+    return Dict(
+        "accepted" => isempty(violations),
+        "violations" => violations,
+        "site" => site,
+        "maximum_pool_absolute_error_kgC_m3" => Dict(
+            String(variable) => result.maximum_pool_error[variable] for
+            variable in HYBRID_POOL_VARIABLES
+        ),
+        "maximum_standalone_coupling_error_kgC_m3" => Dict(
+            String(variable) => result.maximum_standalone_error[variable]
+            for variable in HYBRID_POOL_VARIABLES
+        ),
+        "maximum_respiration_absolute_error_kgC_m3_s" =>
+            result.maximum_respiration_error,
+        "maximum_inventory_absolute_error_kgC_m2" =>
+            result.maximum_inventory_error,
+        "inventory_absolute_tolerance_kgC_m2" =>
+            result.inventory_absolute_tolerance,
+        "minimum_pool_kgC_m3" => result.minimum_pool,
+        "maximum_budget_residual_kgC_m2_s" => result.maximum_budget_residual,
+        "checkpoint_restart_exact" => result.checkpoint_restart_exact,
+    )
+end
+
 function write_hybrid_report(output_directory, bundle, results)
     mkpath(output_directory)
     manifest_path = joinpath(bundle, "casa_forced_output_manifest.json")
-    site_records = map(results) do result
-        Dict(
-            "site" => String(result.site),
-            "maximum_pool_absolute_error_kgC_m3" => Dict(
-                String(variable) => result.maximum_pool_error[variable]
-                for variable in HYBRID_POOL_VARIABLES
-            ),
-            "maximum_standalone_coupling_error_kgC_m3" => Dict(
-                String(variable) =>
-                    result.maximum_standalone_error[variable] for
-                variable in HYBRID_POOL_VARIABLES
-            ),
-            "maximum_respiration_absolute_error_kgC_m3_s" =>
-                result.maximum_respiration_error,
-            "maximum_inventory_absolute_error_kgC_m2" =>
-                result.maximum_inventory_error,
-            "minimum_pool_kgC_m3" => result.minimum_pool,
-            "maximum_budget_residual_kgC_m2_s" =>
-                result.maximum_budget_residual,
-            "checkpoint_restart_exact" => result.checkpoint_restart_exact,
-        )
-    end
+    site_records = map(hybrid_site_report, results)
     report = Dict(
+        "accepted" => all(record -> record["accepted"], site_records),
+        "violations" => reduce(vcat, getindex.(site_records, "violations")),
         "schema" => HYBRID_REPORT_SCHEMA,
         "issue" => 87,
         "validation_claim" => HYBRID_CLAIM,
@@ -604,6 +692,9 @@ function write_hybrid_report(output_directory, bundle, results)
         ),
         "respiration_absolute_tolerance_kgC_m3_s" =>
             HYBRID_RESPIRATION_TOLERANCE,
+        "minimum_pool_lower_bound_kgC_m3" =>
+            -HYBRID_NONNEGATIVITY_TOLERANCE,
+        "budget_absolute_tolerance_kgC_m2_s" => HYBRID_BUDGET_TOLERANCE,
         "checkpoint_representation" => "ClimaLand HDF5 prognostic FieldVector at record 48; exact state equality after restart",
         "site" => site_records,
     )
@@ -623,6 +714,7 @@ end
             maximum_standalone_error = copy(zero_errors),
             maximum_respiration_error = 0.0,
             maximum_inventory_error = 0.0,
+            inventory_absolute_tolerance = 1.0,
             minimum_pool = 0.0,
             maximum_budget_residual = 0.0,
             checkpoint_restart_exact = true,
@@ -640,10 +732,53 @@ end
         @test report["schema"] == HYBRID_REPORT_SCHEMA
         @test report["validation_claim"] == HYBRID_CLAIM
         @test report["record_count"] == HYBRID_RECORDS
+        @test report["accepted"]
+        @test isempty(report["violations"])
         @test getindex.(report["site"], "site") ==
               collect(String.(HYBRID_SITES))
+        @test all(getindex.(report["site"], "accepted"))
+        @test all(isempty, getindex.(report["site"], "violations"))
         @test all(getindex.(report["site"], "checkpoint_restart_exact"))
         @test occursin("clm5bgc_parity.jl", report["tolerance_source"])
+
+        failed_pool_errors = copy(zero_errors)
+        failed_pool_errors[:c_litter_metabolic] = 1.0
+        failed_standalone_errors = copy(zero_errors)
+        failed_standalone_errors[:c_litter_metabolic] = 1.0
+        failed_results = copy(results)
+        failed_results[1] = merge(
+            results[1],
+            (;
+                maximum_pool_error = failed_pool_errors,
+                maximum_standalone_error = failed_standalone_errors,
+                maximum_respiration_error = 1.0,
+                maximum_inventory_error = 2.0,
+                minimum_pool = -1.0,
+                maximum_budget_residual = 1.0,
+                checkpoint_restart_exact = false,
+            ),
+        )
+        failed_report = TOML.parsefile(
+            write_hybrid_report(directory, bundle, failed_results),
+        )
+        @test !failed_report["accepted"]
+        @test !failed_report["site"][1]["accepted"]
+        @test failed_report["violations"] ==
+              failed_report["site"][1]["violations"]
+        for fragment in (
+            "pool c_litter_metabolic",
+            "standalone c_litter_metabolic",
+            "respiration",
+            "inventory",
+            "minimum pool",
+            "budget",
+            "checkpoint restart",
+        )
+            @test any(
+                violation -> occursin(fragment, violation),
+                failed_report["violations"],
+            )
+        end
     end
     validator = normpath(
         joinpath(
@@ -652,6 +787,14 @@ end
         ),
     )
     @test isfile(validator)
+end
+
+@testset "checked-in real hybrid provider seam" begin
+    @test isfile(DEFAULT_HYBRID_PROVIDER)
+    @test load_hybrid_provider(DEFAULT_HYBRID_PROVIDER) isa Function
+    closed = Ref(false)
+    close_hybrid_setup!((close! = () -> (closed[] = true),))
+    @test closed[]
 end
 
 @testset "bounded synthetic four-site hybrid coupling equivalence" begin
@@ -671,8 +814,8 @@ end
         @test result.maximum_inventory_error <=
               sum(values(HYBRID_POOL_TOLERANCES)) *
               sum(result.model.clm5bgc_soil.geometry.thickness)
-        @test result.minimum_pool >= -maximum(values(HYBRID_POOL_TOLERANCES))
-        @test result.maximum_budget_residual <= 1e-15
+        @test result.minimum_pool >= -HYBRID_NONNEGATIVITY_TOLERANCE
+        @test result.maximum_budget_residual <= HYBRID_BUDGET_TOLERANCE
         @test abs(result.soil_budget) <= 1e-12
     end
 end
@@ -742,7 +885,8 @@ end
             @test all(isfinite, reference.respiration)
         end
 
-        provider = get(ENV, HYBRID_PROVIDER_ENV, "")
+        provider = get(ENV, HYBRID_PROVIDER_ENV, DEFAULT_HYBRID_PROVIDER)
+        isempty(provider) && (provider = DEFAULT_HYBRID_PROVIDER)
         if isempty(provider)
             @info "real bundle validated through its recorded CASA boundary; a validated CASA checkpoint/driver provider is required for the public integrated rerun" environment =
                 HYBRID_PROVIDER_ENV
@@ -754,90 +898,108 @@ end
             for site in HYBRID_SITES
                 reference = load_real_site(bundle, site)
                 setup = hybrid_site_setup(site, reference)
-                for property in (:model, :initialize_state!)
-                    hasproperty(setup, property) || error(
-                        "hybrid_site_setup result must define `$property`",
-                    )
-                end
-                result = run_real_integrated_site(setup, reference)
-                for variable in HYBRID_POOL_VARIABLES
-                    @test result.maximum_pool_error[variable] <=
-                          HYBRID_POOL_TOLERANCES[variable]
-                    @test result.maximum_standalone_error[variable] <=
-                          HYBRID_POOL_TOLERANCES[variable]
-                end
-                @test result.maximum_respiration_error <=
-                      HYBRID_RESPIRATION_TOLERANCE
-                @test result.maximum_inventory_error <=
-                      sum(values(HYBRID_POOL_TOLERANCES)) *
-                      sum(reference.thickness)
-                @test result.minimum_pool >=
-                      -maximum(values(HYBRID_POOL_TOLERANCES))
-                @test result.maximum_budget_residual <= 1e-15
-
-                uninterrupted = result.final
-                first_half =
-                    run_integrated_steps(result.model, result.initial, 0.0, 48)
-                checkpoint_restart_exact = mktempdir() do directory
-                    ClimaLand.save_checkpoint(
-                        first_half,
-                        48 * HYBRID_INTERVAL,
-                        directory;
-                        model = result.model,
-                    )
-                    restored, restored_time = ClimaLand.read_checkpoint(
-                        checkpoint_file(directory);
-                        model = result.model,
-                    )
-                    restarted = run_integrated_steps(
-                        result.model,
-                        restored,
-                        restored_time,
-                        48,
-                    )
-                    exact = true
-                    for component in ClimaLand.land_components(result.model)
-                        component_model = getproperty(result.model, component)
-                        for variable in
-                            ClimaLand.prognostic_vars(component_model)
-                            variable_exact =
-                                Array(
-                                    parent(
-                                        getproperty(
-                                            getproperty(restarted, component),
-                                            variable,
-                                        ),
-                                    ),
-                                ) == Array(
-                                    parent(
-                                        getproperty(
-                                            getproperty(
-                                                uninterrupted,
-                                                component,
-                                            ),
-                                            variable,
-                                        ),
-                                    ),
-                                )
-                            @test variable_exact
-                            exact &= variable_exact
-                        end
+                try
+                    for property in
+                        (:model, :initialize_state!, :update_forcing!)
+                        hasproperty(setup, property) || error(
+                            "hybrid_site_setup result must define `$property`",
+                        )
                     end
-                    exact
+                    result = run_real_integrated_site(setup, reference)
+                    for variable in HYBRID_POOL_VARIABLES
+                        @test result.maximum_pool_error[variable] <=
+                              HYBRID_POOL_TOLERANCES[variable]
+                        @test result.maximum_standalone_error[variable] <=
+                              HYBRID_POOL_TOLERANCES[variable]
+                    end
+                    @test result.maximum_respiration_error <=
+                          HYBRID_RESPIRATION_TOLERANCE
+                    inventory_absolute_tolerance =
+                        sum(values(HYBRID_POOL_TOLERANCES)) *
+                        sum(reference.thickness)
+                    @test result.maximum_inventory_error <=
+                          inventory_absolute_tolerance
+                    @test result.minimum_pool >= -HYBRID_NONNEGATIVITY_TOLERANCE
+                    @test result.maximum_budget_residual <=
+                          HYBRID_BUDGET_TOLERANCE
+
+                    uninterrupted = result.final
+                    first_half = run_integrated_steps(
+                        result.model,
+                        result.initial,
+                        0.0,
+                        48;
+                        update_forcing! = setup.update_forcing!,
+                    )
+                    checkpoint_restart_exact = mktempdir() do directory
+                        ClimaLand.save_checkpoint(
+                            first_half,
+                            48 * HYBRID_INTERVAL,
+                            directory;
+                            model = result.model,
+                        )
+                        restored, restored_time = ClimaLand.read_checkpoint(
+                            checkpoint_file(directory);
+                            model = result.model,
+                        )
+                        restarted = run_integrated_steps(
+                            result.model,
+                            restored,
+                            restored_time,
+                            48;
+                            update_forcing! = setup.update_forcing!,
+                        )
+                        exact = true
+                        for component in ClimaLand.land_components(result.model)
+                            component_model =
+                                getproperty(result.model, component)
+                            for variable in
+                                ClimaLand.prognostic_vars(component_model)
+                                variable_exact =
+                                    Array(
+                                        parent(
+                                            getproperty(
+                                                getproperty(
+                                                    restarted,
+                                                    component,
+                                                ),
+                                                variable,
+                                            ),
+                                        ),
+                                    ) == Array(
+                                        parent(
+                                            getproperty(
+                                                getproperty(
+                                                    uninterrupted,
+                                                    component,
+                                                ),
+                                                variable,
+                                            ),
+                                        ),
+                                    )
+                                @test variable_exact
+                                exact &= variable_exact
+                            end
+                        end
+                        exact
+                    end
+                    push!(
+                        real_results,
+                        (;
+                            site,
+                            maximum_pool_error = result.maximum_pool_error,
+                            maximum_standalone_error = result.maximum_standalone_error,
+                            maximum_respiration_error = result.maximum_respiration_error,
+                            maximum_inventory_error = result.maximum_inventory_error,
+                            inventory_absolute_tolerance,
+                            minimum_pool = result.minimum_pool,
+                            maximum_budget_residual = result.maximum_budget_residual,
+                            checkpoint_restart_exact,
+                        ),
+                    )
+                finally
+                    close_hybrid_setup!(setup)
                 end
-                push!(
-                    real_results,
-                    (;
-                        site,
-                        maximum_pool_error = result.maximum_pool_error,
-                        maximum_standalone_error = result.maximum_standalone_error,
-                        maximum_respiration_error = result.maximum_respiration_error,
-                        maximum_inventory_error = result.maximum_inventory_error,
-                        minimum_pool = result.minimum_pool,
-                        maximum_budget_residual = result.maximum_budget_residual,
-                        checkpoint_restart_exact,
-                    ),
-                )
             end
             output_directory = get(
                 ENV,

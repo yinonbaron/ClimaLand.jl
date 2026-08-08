@@ -3,10 +3,7 @@ using Test
 import TOML
 
 include(
-    joinpath(
-        @__DIR__,
-        "../clm5bgc_reference/casa_hybrid_annual/workflow.jl",
-    ),
+    joinpath(@__DIR__, "../clm5bgc_reference/casa_hybrid_annual/workflow.jl"),
 )
 
 using .CASACLM5BGCHybridAnnual
@@ -30,12 +27,7 @@ function synthetic_annual_series(site)
     for record in 1:records
         actual_respiration[:, record] .+= 5e-15 * cos(record)
     end
-    transported_input = fill(
-        1e-9,
-        layers,
-        length(POOL_NAMES),
-        records,
-    )
+    transported_input = fill(1e-9, layers, length(POOL_NAMES), records)
     budget_residual = zeros(Float64, length(BUDGET_NAMES), records)
     for budget in eachindex(BUDGET_NAMES), record in 1:records
         budget_residual[budget, record] = 1e-18 * sin(record + budget)
@@ -121,14 +113,27 @@ end
             gate_report_path = gate_report,
             input_receipt_path = input_receipt,
             restart_sha256 = repeat("a", 64),
-            casa_initial_checkpoint_sha256 = repeat("d", 64),
+            casa_site_provenance = [
+                Dict(
+                    "site" => site,
+                    "initial_checkpoint" => Dict(
+                        "source" => "checkpoints/$site.hdf5",
+                        "sha256" => repeat(string(index), 64),
+                    ),
+                    "forcing" => [
+                        Dict(
+                            "source" => "forcing/$site.nc",
+                            "sha256" => repeat(string(index + 4), 64),
+                        ),
+                    ],
+                    "calendar_alignment" => "no-leap record endpoints",
+                ) for (index, site) in enumerate(REFERENCE_SITES)
+            ],
             forcing_provenance_path = forcing_provenance,
             forcing_provenance_sha256 = sha256sum(forcing_provenance),
             reference_run_provenance_path = reference_provenance,
-            reference_run_provenance_sha256 =
-                sha256sum(reference_provenance),
-            independent_casa_source =
-                "validated pre-historical CASA checkpoint and pinned forcing",
+            reference_run_provenance_sha256 = sha256sum(reference_provenance),
+            independent_casa_source = "validated pre-historical CASA checkpoint and pinned forcing",
         )
         report = TOML.parsefile(report_path)
         @test basename(report_path) == HYBRID_ANNUAL_REPORT_NAME
@@ -141,7 +146,49 @@ end
         @test occursin("independently generated CASA", HYBRID_ANNUAL_CLAIM)
         @test occursin("unchanged", report["tolerance_source"])
         @test report["accepted_restart_sha256"] == repeat("a", 64)
-        @test report["casa_initial_checkpoint_sha256"] == repeat("d", 64)
+        @test getindex.(report["casa_site_provenance"], "site") ==
+              collect(REFERENCE_SITES)
+        @test length(
+            Set(
+                record["initial_checkpoint"]["sha256"] for
+                record in report["casa_site_provenance"]
+            ),
+        ) == length(REFERENCE_SITES)
+        @test !haskey(report, "casa_initial_checkpoint_sha256")
+        shared_provenance = [
+            Dict(
+                "site" => site,
+                "initial_checkpoint" => Dict(
+                    "source" => "checkpoints/shared.hdf5",
+                    "sha256" => repeat("d", 64),
+                ),
+                "forcing" => [
+                    Dict(
+                        "source" => "forcing/shared.nc",
+                        "sha256" => repeat("e", 64),
+                    ),
+                ],
+                "calendar_alignment" => "no-leap record endpoints",
+            ) for site in REFERENCE_SITES
+        ]
+        shared_path = write_annual_report(
+            joinpath(directory, "shared"),
+            series;
+            annual_manifest_path = annual_manifest,
+            litter_manifest_path = litter_manifest,
+            gate_report_path = gate_report,
+            input_receipt_path = input_receipt,
+            restart_sha256 = repeat("a", 64),
+            casa_site_provenance = shared_provenance,
+            forcing_provenance_path = forcing_provenance,
+            forcing_provenance_sha256 = sha256sum(forcing_provenance),
+            reference_run_provenance_path = reference_provenance,
+            reference_run_provenance_sha256 = sha256sum(reference_provenance),
+            independent_casa_source = "validated shared CASA checkpoint",
+        )
+        shared_report = TOML.parsefile(shared_path)
+        @test shared_report["casa_provenance_scope"] == "shared"
+        @test shared_report["casa_initial_checkpoint_sha256"] == repeat("d", 64)
         for (path_key, sha_key) in (
             ("annual_manifest", "annual_manifest_sha256"),
             ("litter_manifest", "litter_manifest_sha256"),

@@ -25,8 +25,9 @@ export CLIMALAND_CASA_CLM5BGC_ANNUAL_OUTPUT=/path/to/output
 `climaland-casa-clm5bgc-hybrid-annual-input-v1`. It records a 365-day,
 17,520-record, four-site no-leap trajectory; SHA-256 entries for every daily
 history file; the accepted gate report and restart digests; the annual litter
-manifest digest; the distinct pre-historical CASA checkpoint digest; an
-independently generated CASA source description; and
+manifest digest; either scientifically shared or explicit per-site
+pre-historical CASA checkpoint and forcing provenance; an independently
+generated CASA source description; and
 bundle-relative, checksummed forcing and reference-run provenance files. The
 issue-89 validator itself verifies every history file, natural-column identity,
 shape, clock, finite value, and checksum, so the workflow is complete in a
@@ -35,11 +36,14 @@ for each canonical site and zero-based day index. Each entry records `path`,
 `sha256`, `record_count = 48`, `layer_count = 20`, and `column_count = 1`.
 
 The annual CASA manifest must use the issue #85 public tape schema with a
-validated pre-historical CASA checkpoint, canonical site order, 17,520
-contiguous half-hourly records per site, and identically zero direct input. Its
-`casa_initial_checkpoint_sha256` is deliberately distinct from
-`accepted_restart_sha256`, which identifies the accepted year-21 CLM restart.
-Both hashes are retained in the validation receipt and annual report. The
+validated pre-historical CASA checkpoints, canonical site order, 17,520
+contiguous half-hourly records per site, and identically zero direct input. A
+shared-provenance tape manifest retains the legacy
+`casa_initial_checkpoint_sha256`; a `provenance_scope = "site"` manifest instead
+requires canonical `casa_site_provenance` entries in `annual_manifest.json`.
+The validator rejects a singular checkpoint hash for site-scoped tapes. Every
+site checkpoint must differ from `accepted_restart_sha256`, and the receipt and
+annual report preserve every checkpoint hash and forcing list. The
 ten-day gate is recalculated by
 `../casa_hybrid_ten_day_gate/ten_day_gate.py validate` before the annual runner
 starts.
@@ -60,9 +64,8 @@ annual_hybrid_site_setup(site, fixture) = (;
 `model` must be the public fixed-step `CASAPlantCLM5BGCSoilModel` on the tape
 geometry. `initialize_state!` restores the accepted CLM restart into the
 integrated state. `set_record!(record)` selects the independently forced CASA
-and CLM environmental record before each tendency evaluation. The CLM restart
-hash, CASA checkpoint hash, and CASA source must exactly match the validated
-annual inputs.
+and CLM environmental record before each tendency evaluation. The CLM restart hash, the current site's CASA checkpoint hash, and the
+CASA source must exactly match the validated annual inputs.
 
 ## Execution and output
 

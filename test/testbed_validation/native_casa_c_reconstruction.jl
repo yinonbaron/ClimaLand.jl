@@ -429,6 +429,28 @@ function soil_parameters(values, soil, pft; passive_rate_multiplier = 1)
     )
 end
 
+function carbon_only_plant_parameters(values)
+    return PlantCASA.CASAPlantModelParameters{Float64}(;
+        allocation = values.allocation,
+        turnover_rates = values.turnover_rates,
+        maintenance_rates = values.maintenance_rates,
+        plant_nitrogen = values.plant_nitrogen,
+        plant_nitrogen_ratio = values.plant_nitrogen_ratio,
+        leaf_phosphorus_to_nitrogen = values.leaf_phosphorus_to_nitrogen,
+        labile_loss_rate = values.labile_loss_rate,
+        specific_leaf_area = values.specific_leaf_area,
+        minimum_leaf_area_index = values.minimum_leaf_area_index,
+        maximum_leaf_area_index = values.maximum_leaf_area_index,
+        shedding_temperature = values.shedding_temperature,
+        cold_turnover_maximum = values.cold_turnover_maximum,
+        cold_turnover_exponent = values.cold_turnover_exponent,
+        drought_turnover_maximum = values.drought_turnover_maximum,
+        drought_turnover_exponent = values.drought_turnover_exponent,
+        freezing_temperature = 273.15,
+        nonwoody = values.nonwoody,
+    )
+end
+
 function build_gridded_model(
     grid,
     soils,
@@ -441,26 +463,7 @@ function build_gridded_model(
         throw(ArgumentError("passive_rate_multiplier must be positive"))
     parameters = read_pft_parameters(parameter_path)
     plant_points = map(grid) do point
-        values = parameters[point.pft]
-        PlantCASA.CASAPlantModelParameters{Float64}(;
-            allocation = values.allocation,
-            turnover_rates = values.turnover_rates,
-            maintenance_rates = values.maintenance_rates,
-            plant_nitrogen = values.plant_nitrogen,
-            plant_nitrogen_ratio = values.plant_nitrogen_ratio,
-            leaf_phosphorus_to_nitrogen = values.leaf_phosphorus_to_nitrogen,
-            labile_loss_rate = values.labile_loss_rate,
-            specific_leaf_area = values.specific_leaf_area,
-            minimum_leaf_area_index = values.minimum_leaf_area_index,
-            maximum_leaf_area_index = values.maximum_leaf_area_index,
-            shedding_temperature = values.shedding_temperature,
-            cold_turnover_maximum = values.cold_turnover_maximum,
-            cold_turnover_exponent = values.cold_turnover_exponent,
-            drought_turnover_maximum = values.drought_turnover_maximum,
-            drought_turnover_exponent = values.drought_turnover_exponent,
-            freezing_temperature = 273.15,
-            nonwoody = values.nonwoody,
-        )
+        carbon_only_plant_parameters(parameters[point.pft])
     end
     plant = PlantCASA.CASAPlantModel{Float64}(;
         parameters = point_field(domain, plant_points),

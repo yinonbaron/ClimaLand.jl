@@ -31,6 +31,21 @@ SCHEMA = "climaland-casa-clm5bgc-litter-tape"
 MAGIC = "CLIMALAND_CASA_LITTER_V1"
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
+REQUIRED_ASSET_ROLES = (
+    "meteorology",
+    "soil",
+    "casa_c_parameters",
+    "phenology",
+    "fixture_manifest",
+    "checkpoint_bundle",
+)
+SITE_IDENTITY = {
+    "temperate_freezethaw": (10630, 12, 111, 70),
+    "semiarid_drydown": (152, 10, 2, 56),
+    "wet_tropical": (11568, 2, 121, 48),
+    "boreal_permafrost": (3923, 7, 41, 83),
+}
+
 
 def sha256(path):
     digest = hashlib.sha256()
@@ -92,6 +107,34 @@ def gridcell_index(site, grid):
     nlon = int(grid.split("lsmlon=")[1].split(")")[0])
     return int(site["j"]) * nlon + int(site["i"]) + 1
 
+def validate_site_record(record, site):
+    site_id = record["id"]
+    actual = tuple(
+        int(record.get(name, -1))
+        for name in ("cell_id", "pft", "grid_i", "grid_j")
+    )
+    if actual != SITE_IDENTITY[site_id]:
+        raise ValueError(f"{site_id}: CASA manifest identity mismatch")
+    if actual[2:] != (int(site["i"]) + 1, int(site["j"]) + 1):
+        raise ValueError(f"{site_id}: CASA and CESM grid identities differ")
+    assets = record.get("forcing_assets", [])
+    roles = tuple(asset.get("role") for asset in assets)
+    if sorted(roles) != sorted(REQUIRED_ASSET_ROLES):
+        raise ValueError(f"{site_id}: forcing asset roles are incomplete or repeated")
+    for asset in assets:
+        digest = str(asset.get("sha256", "")).lower()
+        if not SHA256.fullmatch(digest):
+            raise ValueError(f"{site_id}: invalid {asset.get('role')} asset checksum")
+        path = str(asset.get("path", ""))
+        if not os.path.isabs(path):
+            raise ValueError(f"{site_id}: forcing asset path is not absolute")
+        if not os.path.isfile(path) or sha256(path) != digest:
+            raise ValueError(f"{site_id}: forcing asset is missing or changed: {path}")
+    return [
+        {"role": asset["role"], "path": asset["path"], "sha256": asset["sha256"]}
+        for asset in assets
+    ]
+
 
 def stage(
     manifest_path,
@@ -120,6 +163,7 @@ def stage(
     times = None
     tape_entries = []
     for record in records:
+        forcing_assets = validate_site_record(record, sites["sites"][record["id"]])
         digest = str(record.get("sha256", "")).lower()
         if not SHA256.fullmatch(digest):
             raise ValueError(f"invalid tape checksum for {record.get('id')}")
@@ -133,7 +177,12 @@ def stage(
             raise ValueError("site tapes do not share one chronology")
         arrays.append(transported)
         tape_entries.append(
-            {"site": record["id"], "path": record["tape"], "sha256": digest}
+            {
+                "site": record["id"],
+                "path": record["tape"],
+                "sha256": digest,
+                "forcing_assets": forcing_assets,
+            }
         )
 
     forcing = np.stack(arrays, axis=0)

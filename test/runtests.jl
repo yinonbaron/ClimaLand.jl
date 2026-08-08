@@ -112,8 +112,25 @@ end
 @safetestset "CASA-CLM5BGC annual hybrid reductions" begin
     include("integrated/casa_clm5bgc_annual_hybrid.jl")
 end
+@safetestset "CASA-CLM5BGC ten-day runner contracts" begin
+    include("clm5bgc_reference/casa_hybrid_ten_day_gate/test_ten_day_runner.jl")
+end
+@safetestset "CASA-CLM5BGC native year runner contract" begin
+    include(
+        "../experiments/integrated/casa_clm5bgc_relaxation/test_native_year_runner.jl",
+    )
+end
 @safetestset "CASA to CLM5BGC litter tape" begin
     include("clm5bgc_reference/scripts/test_casa_litter_tape.jl")
+end
+@safetestset "CASA litter-tape production contract" begin
+    include("clm5bgc_reference/scripts/test_casa_litter_tape_production.jl")
+end
+@safetestset "CASA checkpoint production contract" begin
+    include("clm5bgc_reference/scripts/test_casa_checkpoint_production.jl")
+end
+@safetestset "CASA litter-tape concrete provider" begin
+    include("clm5bgc_reference/scripts/test_casa_litter_tape_provider.jl")
 end
 @safetestset "Soil CO2 parameterization tests" begin
     include("standalone/Soil/Biogeochemistry/co2_parameterizations.jl")
@@ -220,6 +237,9 @@ end
 # Diagnostics
 @safetestset "Diagnostics" begin
     include("diagnostics/diagnostics_tests.jl")
+end
+@safetestset "CASA-CLM5BGC diagnostics" begin
+    include("diagnostics/casa_clm5bgc_diagnostics.jl")
 end
 
 @safetestset "ILAMB setup" begin

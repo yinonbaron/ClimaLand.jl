@@ -57,6 +57,8 @@ class TenDayGateTest(unittest.TestCase):
             stream.write('schema = "climaland-casa-clm5bgc-hybrid-parity-v1"\n')
             stream.write("interval_seconds = 1800\n")
             stream.write("record_count = 96\n")
+            stream.write("accepted = true\n")
+            stream.write("violations = []\n")
             stream.write(f'tolerance_source = "{TOLERANCE_SOURCE}"\n')
             stream.write(
                 "respiration_absolute_tolerance_kgC_m3_s = "
@@ -65,6 +67,11 @@ class TenDayGateTest(unittest.TestCase):
             stream.write("\n[pool_absolute_tolerance_kgC_m3]\n")
             for pool, tolerance in POOL_TOLERANCES.items():
                 stream.write(f"{pool} = {tolerance:.17e}\n")
+            for site in SITES:
+                stream.write("\n[[site]]\n")
+                stream.write(f'site = "{site}"\n')
+                stream.write("accepted = true\n")
+                stream.write("violations = []\n")
         self.two_day_path = path
 
     def _write_driver_file(self, path, site, day):
@@ -137,6 +144,16 @@ class TenDayGateTest(unittest.TestCase):
                         "column_count": 1,
                     }
                 )
+        source_manifest_path = os.path.join(
+            self.root, "ten_day_fortran_source_manifest.json"
+        )
+        self._write_json(
+            source_manifest_path,
+            {
+                "schema": "synthetic-ten-day-fortran-source-v1",
+                "casa_manifest": {"sha256": "c" * 64},
+            },
+        )
         manifest = {
             "schema": DRIVER_SCHEMA,
             "issue": 88,
@@ -149,6 +166,9 @@ class TenDayGateTest(unittest.TestCase):
             "restart_sha256": "a" * 64,
             "forcing_provenance": os.path.basename(provenance_path),
             "forcing_provenance_sha256": sha256(provenance_path),
+            "source_fortran_manifest": os.path.basename(source_manifest_path),
+            "source_fortran_manifest_sha256": sha256(source_manifest_path),
+            "casa_manifest_sha256": "c" * 64,
             "files": files,
         }
         self._write_json(os.path.join(self.root, DRIVER_MANIFEST), manifest)
@@ -287,6 +307,56 @@ class TenDayGateTest(unittest.TestCase):
         completed = subprocess.run(command, check=False, capture_output=True, text=True)
         self.assertNotEqual(completed.returncode, 0)
         self.assertFalse(os.path.exists(sentinel))
+
+    def test_source_provenance_tampering_fails_closed(self):
+        source = os.path.join(self.root, "ten_day_fortran_source_manifest.json")
+        self._write_json(source, {"tampered": True})
+        with self.assertRaisesRegex(ValueError, "source manifest checksum"):
+            calculate_report(self.root)
+
+    def test_rejected_two_day_report_fails_closed(self):
+        with open(self.two_day_path, encoding="ascii") as stream:
+            report = stream.read()
+        report = report.replace("accepted = true", "accepted = false")
+        report = report.replace(
+            "violations = []",
+            'violations = ["temperate_freezethaw pool parity failed"]',
+        )
+        with open(self.two_day_path, "w", encoding="ascii", newline="\n") as stream:
+            stream.write(report)
+        manifest_path = os.path.join(self.root, RESULT_MANIFEST)
+        with open(manifest_path, encoding="utf-8") as stream:
+            manifest = json.load(stream)
+        manifest["source_two_day_report_sha256"] = sha256(self.two_day_path)
+        self._write_json(manifest_path, manifest)
+
+        with self.assertRaisesRegex(ValueError, "not accepted"):
+            calculate_report(self.root)
+
+    def test_rejected_two_day_site_fails_closed(self):
+        with open(self.two_day_path, encoding="ascii") as stream:
+            report = stream.read()
+        accepted_site = (
+            f'site = "{SITES[0]}"\n'
+            "accepted = true\n"
+            "violations = []"
+        )
+        rejected_site = (
+            f'site = "{SITES[0]}"\n'
+            "accepted = false\n"
+            'violations = ["pool parity failed"]'
+        )
+        report = report.replace(accepted_site, rejected_site, 1)
+        with open(self.two_day_path, "w", encoding="ascii", newline="\n") as stream:
+            stream.write(report)
+        manifest_path = os.path.join(self.root, RESULT_MANIFEST)
+        with open(manifest_path, encoding="utf-8") as stream:
+            manifest = json.load(stream)
+        manifest["source_two_day_report_sha256"] = sha256(self.two_day_path)
+        self._write_json(manifest_path, manifest)
+
+        with self.assertRaisesRegex(ValueError, "site .* not accepted"):
+            calculate_report(self.root)
 
     def test_chronology_gap_fails_closed(self):
         driver_path = os.path.join(

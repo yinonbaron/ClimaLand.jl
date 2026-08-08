@@ -2,6 +2,10 @@ ClimaLand.jl Release Notes
 ========================
 main
 ----
+- ![][badge-✨feature] Add standard CASA-CLM5BGC diagnostics for standalone,
+  fixed-interval, and native EnergyHydrology configurations, including plant
+  and soil stocks, mapped litter, environmental modifiers, and carbon-budget
+  residuals. Issue [#81](https://github.com/yinonbaron/ClimaLand.jl/issues/81).
 - ![][badge-✨feature] Add the native four-stage, 4,263-cell MIMICS-CN
   reconstruction using issue 43's hash-pinned KO4/FI30 parameters, with native
   C/N checkpoints, working-DIN and process diagnostics, stage budgets, and
