@@ -6,7 +6,7 @@ using ClimaLand.Soil.Biogeochemistry
 const CLASSIC = Biogeochemistry.CLASSIC
 const ORACLE_DIRECTORY =
     joinpath(@__DIR__, "fixtures", "classic_stage_c_micro_oracle_v2")
-const ORACLE_PATH = joinpath(ORACLE_DIRECTORY, "oracle.txt")
+const ORACLE_PATH = joinpath(ORACLE_DIRECTORY, "oracle.fixture")
 const BRANCH_ORACLE_DIRECTORY =
     joinpath(@__DIR__, "fixtures", "classic_stage_c_branch_oracle_v2")
 function oracle_records(path)
@@ -192,9 +192,17 @@ end
 @testset "CLASSIC Stage C fixture provenance is complete" begin
     receipt_path = joinpath(ORACLE_DIRECTORY, "receipt.toml")
     receipt = TOML.parsefile(receipt_path)
+    @test receipt["status"] == "fixture_complete"
     @test receipt["source_commit"] == "7dd82c9a48a7c8beb6455a229888c90ba20d8eff"
     @test receipt["synthetic_inputs"] === true
     @test receipt["invented_outputs"] === false
+    @test receipt["promotion_status"] == "committed_fixture"
+    @test receipt["files"] == Dict(
+        "driver" => "stage_c_microdriver.F90",
+        "oracle" => "oracle.fixture",
+        "validator" => "validate_oracle.jl",
+        "validation" => "validation.fixture",
+    )
     @test receipt["deterministic_rerun_exact"] === true
     @test receipt["parser_status"] == "pass"
     @test receipt["executable_sha256"] ==
@@ -213,8 +221,9 @@ end
     @test receipt["validator_sha256"] == bytes2hex(
         sha256(read(joinpath(ORACLE_DIRECTORY, "validate_oracle.jl"))),
     )
-    @test receipt["validation_sha256"] ==
-          bytes2hex(sha256(read(joinpath(ORACLE_DIRECTORY, "validation.txt"))))
+    @test receipt["validation_sha256"] == bytes2hex(
+        sha256(read(joinpath(ORACLE_DIRECTORY, "validation.fixture"))),
+    )
 end
 
 @testset "advance_stage_c matches the pinned Fortran call snapshot" begin
@@ -455,9 +464,17 @@ end
 
 @testset "CLASSIC Stage C branch fixture provenance is complete" begin
     receipt = TOML.parsefile(joinpath(BRANCH_ORACLE_DIRECTORY, "receipt.toml"))
+    @test receipt["status"] == "fixture_complete"
     @test receipt["source_commit"] == "7dd82c9a48a7c8beb6455a229888c90ba20d8eff"
     @test receipt["synthetic_inputs"] === true
     @test receipt["invented_outputs"] === false
+    @test receipt["promotion_status"] == "committed_fixture"
+    @test receipt["files"] == Dict(
+        "audit_manifest" => "audit_manifest.toml",
+        "driver" => "stage_c_branch_microdriver.F90",
+        "validator" => "validate_oracle.jl",
+        "validation" => "validation.fixture",
+    )
     @test receipt["deterministic_rerun_exact"] === true
     @test receipt["parser_status"] == "pass"
     @test receipt["compiler"]["identity"] == "GNU Fortran (GCC) 12.2.0"
@@ -482,7 +499,7 @@ end
         sha256(read(joinpath(BRANCH_ORACLE_DIRECTORY, "validate_oracle.jl"))),
     )
     @test receipt["validation_sha256"] == bytes2hex(
-        sha256(read(joinpath(BRANCH_ORACLE_DIRECTORY, "validation.txt"))),
+        sha256(read(joinpath(BRANCH_ORACLE_DIRECTORY, "validation.fixture"))),
     )
     for case_name in (
         "dynamic_bog_sphagnum",
@@ -490,7 +507,8 @@ end
         "feather_upland",
         "no_moss_mineral",
     )
-        path = joinpath(BRANCH_ORACLE_DIRECTORY, "$case_name.txt")
+        path = joinpath(BRANCH_ORACLE_DIRECTORY, "$case_name.fixture")
+        @test receipt["cases"][case_name]["output_file"] == "$case_name.fixture"
         @test receipt["cases"][case_name]["output_sha256"] ==
               bytes2hex(sha256(read(path)))
     end
@@ -596,7 +614,7 @@ end
         "no_moss_mineral",
     )
         case_name, records = branch_oracle_records(
-            joinpath(BRANCH_ORACLE_DIRECTORY, "$expected_case.txt"),
+            joinpath(BRANCH_ORACLE_DIRECTORY, "$expected_case.fixture"),
         )
         @test case_name == expected_case
         fixture = branch_oracle_fixture(records)

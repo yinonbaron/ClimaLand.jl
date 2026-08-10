@@ -161,6 +161,7 @@ ClimaLand.Soil.Biogeochemistry.CLASSIC._respiration!
 ClimaLand.Soil.Biogeochemistry.CLASSIC._update_pools_cached!
 ClimaLand.Soil.Biogeochemistry.CLASSIC._stage_c_respiration_cached!
 ClimaLand.Soil.Biogeochemistry.CLASSIC._stage_c_pool_update_cached!
+ClimaLand.Soil.Biogeochemistry.CLASSIC._advance_stage_c_cached!
 ClimaLand.Soil.Biogeochemistry.CLASSIC.CLASSICStageCCache
 ClimaLand.Soil.Biogeochemistry.CLASSIC._solve_mixing!
 ClimaLand.Soil.Biogeochemistry.CLASSIC._mix_column_cached!

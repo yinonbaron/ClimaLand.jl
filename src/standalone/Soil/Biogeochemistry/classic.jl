@@ -1489,8 +1489,14 @@ forcing-provider, and cache types.
 # Examples
 ```julia
 using ClimaLand.Soil.Biogeochemistry.CLASSIC
-provider = ConstantForcingProvider(forcing)
-model = CLASSICStageCSoilModel(parameters; drivers = provider)
+
+function stage_c_model(
+    parameters::CLASSICStageCParameters{FT},
+    forcing::CLASSICStageCForcing{FT},
+) where {FT}
+    provider = ConstantForcingProvider(forcing)
+    return CLASSICStageCSoilModel(parameters; drivers = provider)
+end
 ```
 
 See also [`advance_stage_c!`](@ref) and [`advance!`](@ref).
@@ -1802,9 +1808,13 @@ A newly allocated [`CLASSICStageCState`](@ref).
 
 # Examples
 ```julia
+import ClimaLand
 using ClimaLand.Soil.Biogeochemistry.CLASSIC
-Y, _, _ = ClimaLand.initialize(model)
-state = stage_c_state_from_prognostic(Y)
+
+function initialized_stage_c_state(model::CLASSICStageCSoilModel)
+    Y, _, _ = ClimaLand.initialize(model)
+    return stage_c_state_from_prognostic(Y)
+end
 ```
 """
 function stage_c_state_from_prognostic(Y)
@@ -3274,7 +3284,14 @@ state, source-order checkpoints, and shared and specialized audits.
 # Examples
 ```julia
 using ClimaLand.Soil.Biogeochemistry.CLASSIC
-transition = advance_stage_c(state, parameters, forcing)
+
+function one_stage_c_day(
+    state::CLASSICStageCState{FT},
+    parameters::CLASSICStageCParameters{FT},
+    forcing::CLASSICStageCForcing{FT},
+) where {FT}
+    return advance_stage_c(state, parameters, forcing)
+end
 ```
 """
 function advance_stage_c(
@@ -3283,29 +3300,59 @@ function advance_stage_c(
     forcing::CLASSICStageCForcing{FT},
 ) where {FT}
     cache = _stage_c_cache(FT)
-    return advance_stage_c!(cache, state, parameters, forcing)
+    return _advance_stage_c_cached!(cache, state, parameters, forcing)
 end
 
 """
-    advance_stage_c!(cache, state, parameters, forcing)
+    advance_stage_c!(state, parameters, forcing)
 
-Advance one Stage C day into reusable cache-owned state, audit, and phase
-arrays. The returned transition is overwritten by the next call with the same
-cache.
+Apply one Stage C day and replace the caller-owned recurrent `state` with the
+result. This public mutating method owns its temporary workspace; callers do
+not construct or manage an internal cache.
 
 # Arguments
-- `cache`: Model-owned Stage C transition and turbation workspace.
-- `state`: Complete recurrent state at the start of the day [kg C m⁻²; m].
+- `state`: Complete recurrent state mutated in place [kg C m⁻²; m].
 - `parameters`: Shared and specialized Stage C parameters.
 - `forcing`: Ordered shared, peat, and moss forcing for the day.
 
 # Returns
-The cache-owned [`CLASSICStageCTransition`](@ref). Copy arrays that must
-outlive the next invocation with the same cache.
+An independently owned [`CLASSICStageCTransition`](@ref) whose final state is
+also copied into `state`.
 
-This cached developer seam is used by [`CLASSICStageCSoilModel`](@ref).
+# Examples
+```julia
+using ClimaLand.Soil.Biogeochemistry.CLASSIC
+
+function advance_stage_c_day!(
+    state::CLASSICStageCState{FT},
+    parameters::CLASSICStageCParameters{FT},
+    forcing::CLASSICStageCForcing{FT},
+) where {FT}
+    return advance_stage_c!(state, parameters, forcing)
+end
+```
+
+See also [`advance_stage_c`](@ref) for the non-mutating form.
 """
 function advance_stage_c!(
+    state::CLASSICStageCState{FT},
+    parameters::CLASSICStageCParameters{FT},
+    forcing::CLASSICStageCForcing{FT},
+) where {FT}
+    cache = _stage_c_cache(FT)
+    transition = _advance_stage_c_cached!(cache, state, parameters, forcing)
+    _copy_stage_c_state!(state, transition.state)
+    return transition
+end
+
+"""
+    _advance_stage_c_cached!(cache, state, parameters, forcing)
+
+Overwrite model-owned Stage C transition storage in source call order. This
+private hot path performs no allocation after compilation; its returned arrays
+remain owned by `cache` and are overwritten by the next invocation.
+"""
+function _advance_stage_c_cached!(
     cache::CLASSICStageCCache{FT},
     state::CLASSICStageCState{FT},
     parameters::CLASSICStageCParameters{FT},
@@ -3489,7 +3536,7 @@ function advance!(model::CLASSICStageCSoilModel, Y, time)
     forcing isa CLASSICStageCForcing ||
         throw(ArgumentError("Stage C provider returned Stage B forcing"))
     _stage_c_state_from_prognostic!(model.cache.input_state, Y)
-    transition = advance_stage_c!(
+    transition = _advance_stage_c_cached!(
         model.cache,
         model.cache.input_state,
         model.parameters,

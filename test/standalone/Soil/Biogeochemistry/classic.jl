@@ -88,6 +88,7 @@ end
         :advance_stage_b!,
         :_stage_c_respiration_cached!,
         :_stage_c_pool_update_cached!,
+        :_advance_stage_c_cached!,
         :CLASSICStageCCache,
         :DailyAdvance,
     )

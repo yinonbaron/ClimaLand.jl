@@ -624,6 +624,18 @@ end
 end
 
 @testset "CLASSIC Stage C model advances recurrent state once per day" begin
+    public_state_values =
+        state -> (
+            state.shared_pools.litrmass,
+            state.shared_pools.soilcmas,
+            state.peat_moss.moss_litter,
+            state.peat_moss.upland_moss_soil_carbon,
+            state.geometry.permeable_layer_thickness,
+            state.peat_moss.moss_biomass,
+            state.peat_moss.peat_soil_carbon,
+            state.geometry.peat_depth,
+            state.geometry.soil_depth,
+        )
     required = (
         :CLASSICStageCSoilModel,
         :advance_stage_c!,
@@ -721,14 +733,17 @@ end
                   first_state.shared_pools.litrmass
             @test Y === initialized_Y
 
-            cached = @inferred CLASSIC.advance_stage_c!(
-                model.cache,
-                initial,
+            public_state = stage_c_state(FT)
+            public_transition = @inferred CLASSIC.advance_stage_c!(
+                public_state,
                 parameters,
                 first_forcing,
             )
-            @test cached === model.cache.transition
-            @test cached isa CLASSIC.CLASSICStageCTransition{FT}
+            @test public_transition isa CLASSIC.CLASSICStageCTransition{FT}
+            @test public_state_values(public_state) ==
+                  public_state_values(public_transition.state)
+            @test public_state_values(public_state) ==
+                  public_state_values(expected_first.state)
 
             CLASSIC.set_prognostic_state!(Y, initial)
             CLASSIC.advance!(model, Y, day)

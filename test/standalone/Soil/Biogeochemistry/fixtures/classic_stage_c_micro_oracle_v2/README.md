@@ -1,6 +1,6 @@
-# CLASSIC Stage C synthetic oracle proposal
+# CLASSIC Stage C synthetic oracle fixture
 
-This text-only proposal is derived by compiling and running the pinned CLASSIC
+This text-only fixture is derived by compiling and running the pinned CLASSIC
 Fortran routines. Numeric records carry the source-native indices, a round-trip
 decimal value, and the exact IEEE-754 binary64 bit pattern. The repository is
 not modified and the fixture is not promoted.

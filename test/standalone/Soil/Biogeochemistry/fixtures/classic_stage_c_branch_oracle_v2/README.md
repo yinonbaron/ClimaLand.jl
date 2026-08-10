@@ -1,11 +1,11 @@
-# CLASSIC Stage C branch-oracle proposal v2
+# CLASSIC Stage C branch-oracle fixture v2
 
-This deterministic text-only proposal contains four one-day source-backed
+This deterministic text-only fixture contains four one-day source-backed
 CLASSIC branch cases. Every numeric record has source indices, round-trip
 decimal text, and exact Float64 bits. No Julia-generated golden value appears
 in the package.
 
-`dynamic_bog_sphagnum.txt` adds the `useStaticPeatDep=false` branch. The peat
+`dynamic_bog_sphagnum.fixture` adds the `useStaticPeatDep=false` branch. The peat
 pool changes during `updatePoolsHetResp`; after `updateMossC`, the driver calls
 `peatDepth` on that post-pool carbon without resetting the pool, then calls
 `peatDayEnd`. The validator proves peat carbon changed, reset correction is

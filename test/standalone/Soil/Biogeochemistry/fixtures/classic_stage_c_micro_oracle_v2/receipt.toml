@@ -1,6 +1,6 @@
 schema_version = 2
-status = "proposal_complete"
-promotion_status = "not_committed"
+status = "fixture_complete"
+promotion_status = "committed_fixture"
 oracle_kind = "source_backed_fortran_microdriver"
 synthetic_inputs = true
 invented_outputs = false
@@ -17,6 +17,12 @@ record_count = 3097
 deterministic_rerun_exact = true
 parser_status = "pass"
 real_format = "ES26.17E3 decimal plus IEEE-754 binary64 Z16.16"
+
+[files]
+driver = "stage_c_microdriver.F90"
+oracle = "oracle.fixture"
+validator = "validate_oracle.jl"
+validation = "validation.fixture"
 
 [compiler]
 identity = "GNU Fortran (GCC) 12.2.0"

@@ -1,6 +1,6 @@
 schema_version = 2
-status = "proposal_complete"
-promotion_status = "not_committed"
+status = "fixture_complete"
+promotion_status = "committed_fixture"
 oracle_kind = "source_backed_fortran_branch_microdriver"
 synthetic_inputs = true
 invented_outputs = false
@@ -17,6 +17,12 @@ lines_per_case = 4792
 audit_field_count = 20
 audit_inventory_complete = true
 real_format = "ES26.17E3 decimal plus IEEE-754 binary64 Z16.16"
+
+[files]
+audit_manifest = "audit_manifest.toml"
+driver = "stage_c_branch_microdriver.F90"
+validator = "validate_oracle.jl"
+validation = "validation.fixture"
 
 [compiler]
 identity = "GNU Fortran (GCC) 12.2.0"
@@ -42,6 +48,7 @@ ctemDriver = "6ef1fa32466d7e73e3b59b4686d14bda52bc3af30b6f92bdc022f45677d66feb"
 ipeatland = 1
 imoss = 1
 use_static_peat_depth = false
+output_file = "dynamic_bog_sphagnum.fixture"
 output_sha256 = "807e4970eae49eb51b4d7282631640981a8566c8dc8e3eb0c850db1a6ba870e5"
 pre_peat_soil_carbon_decimal = "1.94931316946268822E+002"
 pre_peat_soil_carbon_hex64 = "40685DCD59324DED"
@@ -61,6 +68,7 @@ dynamic_identity = "peatdep=peatDepth(post_pool_peatSoilC); peatDayEnd(delzw,pea
 ipeatland = 2
 imoss = 1
 use_static_peat_depth = true
+output_file = "fen_sphagnum.fixture"
 output_sha256 = "b5278b30ccee3ef7c83209a8c7bd889ffbdca549ade43261b14c8ffe98fd370b"
 peat_soil_respiration_decimal = "1.97697416301325618E-001"
 peat_soil_respiration_hex64 = "3FC94E2620C24A3F"
@@ -68,6 +76,7 @@ peat_soil_respiration_hex64 = "3FC94E2620C24A3F"
 [cases.feather_upland]
 ipeatland = 0
 imoss = 2
+output_file = "feather_upland.fixture"
 output_sha256 = "d17744138f576d6b782bf75d41757011ae11a941f49b5437818604c9608a3f9c"
 layer1_socres_moss_decimal = "3.69049409153709377E-003"
 layer1_socres_moss_hex64 = "3F6E3B86EDBC46F2"
@@ -77,6 +86,7 @@ unconverted_socres_update_identity = "after = before + (humstepmoss - socres_mos
 ipeatland = 0
 imoss = 0
 nppmosstep = 0.0
+output_file = "no_moss_mineral.fixture"
 output_sha256 = "f86e02cccf8dda5a6f209e579459c1fdb0687d14f5ce75d43b81bd90903fb256"
 specialized_fluxes_exactly_zero = true
 max_soil_turbation_decimal = "-9.98855320495373178E-005"
