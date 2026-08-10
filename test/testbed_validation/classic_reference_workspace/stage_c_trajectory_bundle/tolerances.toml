@@ -1,6 +1,6 @@
 budget_policy = "compensated_roundoff_bound"
 oracle_contract = "stage_c_v1"
-rationale = "Per-field absolute ceilings are ten times the largest measured Float64 error across the accepted CA-Mer and CA-WP1 seasonal Stage C replays; fields measured exactly remain exact. Carbon closure and seasonal drift use the checked compensated-roundoff analytic bound without a fixed floor."
+rationale = "Per-field absolute ceilings are ten times the largest measured Float64 error across the accepted CA-Mer, CA-WP1, and GF-Guy seasonal Stage C replays; fields measured exactly remain exact. Carbon closure and seasonal drift use the checked compensated-roundoff analytic bound without a fixed floor."
 roundoff_bound_assumptions = "IEEE binary64 round-to-nearest; finite normal intermediates; no overflow; (n-1)u < 1; compensated diagnostic over already-rounded primitive terms only, not a forward-error proof of primitive generation"
 roundoff_bound_formula = "up((2u + gamma_(4n+1)^2) * S_upper)"
 schema_version = 1
@@ -223,16 +223,16 @@ name = "audit.static_peat_reset_correction"
 observed_maximum_absolute_error = 0.0
 safety_factor = 10.0
 [[field]]
-absolute_tolerance = 2.168404344971009e-18
+absolute_tolerance = 3.2526065174565133e-18
 family = "flux"
 name = "audit.total_soil_respired_step"
-observed_maximum_absolute_error = 2.168404344971009e-19
+observed_maximum_absolute_error = 3.2526065174565133e-19
 safety_factor = 10.0
 [[field]]
-absolute_tolerance = 0.0
+absolute_tolerance = 5.551115123125783e-16
 family = "flux"
 name = "audit.turbation_delta_litter"
-observed_maximum_absolute_error = 0.0
+observed_maximum_absolute_error = 5.551115123125783e-17
 safety_factor = 10.0
 [[field]]
 absolute_tolerance = 0.0
@@ -241,10 +241,10 @@ name = "audit.turbation_delta_soil"
 observed_maximum_absolute_error = 0.0
 safety_factor = 10.0
 [[field]]
-absolute_tolerance = 0.0
+absolute_tolerance = 9.367506770274758e-16
 family = "flux"
 name = "audit.turbation_litter_column_residual"
-observed_maximum_absolute_error = 0.0
+observed_maximum_absolute_error = 9.367506770274758e-17
 safety_factor = 10.0
 [[field]]
 absolute_tolerance = 0.0
@@ -270,4 +270,10 @@ bundle_manifest_sha256 = "a9c8e2105d793b27445e66b33fbbf24d12b218bb20e4899c818a66
 evidence_id = "issue-108-stage-c-ca-wp1-v3/measurement_replay_receipt.toml"
 sha256 = "7e7d3720222c2f04098f35694560d3d3bdbdaeacb3f51f438862fab42ab7bc89"
 site = "CA-WP1"
+step_count = 366
+[[measurement_receipt]]
+bundle_manifest_sha256 = "a3348bd3c03b962c9c406edc1a7195b858ed3dfea91ee72baf2c8a452a195242"
+evidence_id = "issue-110-gf-guy-stage-c-diagnostic-v2/measurement_replay_receipt.toml"
+sha256 = "35910db836bd55f1c24f06941ed41b10086625949607830438c3de89b4e8b3b5"
+site = "GF-Guy"
 step_count = 366

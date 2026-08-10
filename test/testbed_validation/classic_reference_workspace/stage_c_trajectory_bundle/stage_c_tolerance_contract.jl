@@ -6,7 +6,7 @@ import TOML
 export evaluate_stage_c_replay, load_stage_c_tolerance_contract
 
 const SHA256_PATTERN = r"^[0-9a-f]{64}$"
-const REQUIRED_SITES = Dict("CA-Mer" => 365, "CA-WP1" => 366)
+const REQUIRED_SITES = Dict("CA-Mer" => 365, "CA-WP1" => 366, "GF-Guy" => 366)
 const REQUIRED_CONTRACT = "stage_c_v1"
 const REQUIRED_BUDGET_POLICY = "compensated_roundoff_bound"
 const REQUIRED_ROUNDOFF_FORMULA = "up((2u + gamma_(4n+1)^2) * S_upper)"

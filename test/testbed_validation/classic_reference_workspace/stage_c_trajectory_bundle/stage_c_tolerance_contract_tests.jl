@@ -98,7 +98,11 @@ function synthetic_stage_c_measurement(
 end
 
 function synthetic_stage_c_contract(directory, schema_path)
-    sites = (("CA-Mer", 1.0e-15, 365), ("CA-WP1", 2.0e-15, 366))
+    sites = (
+        ("CA-Mer", 1.0e-15, 365),
+        ("CA-WP1", 2.0e-15, 366),
+        ("GF-Guy", 4.0e-15, 366),
+    )
     measurements = Dict{String, Any}[]
     for (index, (site, scale, step_count)) in enumerate(sites)
         bundle_sha = repeat(string(index), 64)
@@ -128,9 +132,9 @@ function synthetic_stage_c_contract(directory, schema_path)
     fields = stage_c_contract_fields(schema)
     records = Dict{String, Any}[]
     for (family, names, observed) in (
-        ("state", fields.state, 2.0e-15),
-        ("checkpoint", fields.checkpoint, 2 * 2.0e-15),
-        ("flux", fields.flux, 3 * 2.0e-15),
+        ("state", fields.state, 4.0e-15),
+        ("checkpoint", fields.checkpoint, 2 * 4.0e-15),
+        ("flux", fields.flux, 3 * 4.0e-15),
     )
         append!(
             records,
@@ -149,7 +153,7 @@ function synthetic_stage_c_contract(directory, schema_path)
         "schema_version" => 1,
         "oracle_contract" => "stage_c_v1",
         "trajectory_schema_sha256" => stage_c_contract_sha(schema_path),
-        "rationale" => "Synthetic two-site Stage C tolerance contract.",
+        "rationale" => "Synthetic three-site Stage C tolerance contract.",
         "budget_policy" => "compensated_roundoff_bound",
         "roundoff_bound_formula" => "up((2u + gamma_(4n+1)^2) * S_upper)",
         "roundoff_bound_assumptions" => "IEEE binary64 compensated diagnostic over rounded terms",
@@ -172,16 +176,59 @@ end
             measurement["site"] => measurement for
             measurement in contract["measurement_receipt"]
         )
+        @test Set(keys(measurements)) == Set(("CA-Mer", "CA-WP1", "GF-Guy"))
         @test measurements["CA-Mer"]["sha256"] ==
               "6ac21ceccb4d1745b4d11e4eb111784dd1f54c576993fcb2748d6abdfcda24c6"
         @test measurements["CA-WP1"]["sha256"] ==
               "7e7d3720222c2f04098f35694560d3d3bdbdaeacb3f51f438862fab42ab7bc89"
+        @test measurements["GF-Guy"]["sha256"] ==
+              "35910db836bd55f1c24f06941ed41b10086625949607830438c3de89b4e8b3b5"
         @test measurements["CA-Mer"]["bundle_manifest_sha256"] ==
               "69bfb95adbfe3018002dd6a45b80059119ea33deb709fd9e652dac8197171cf4"
         @test measurements["CA-WP1"]["bundle_manifest_sha256"] ==
               "a9c8e2105d793b27445e66b33fbbf24d12b218bb20e4899c818a664120ec2fcf"
+        @test measurements["GF-Guy"]["bundle_manifest_sha256"] ==
+              "a3348bd3c03b962c9c406edc1a7195b858ed3dfea91ee72baf2c8a452a195242"
         @test length(contract["field"]) == 42
+        fields = Dict(field["name"] => field for field in contract["field"])
+        @test fields["audit.total_soil_respired_step"] == Dict(
+            "family" => "flux",
+            "observed_maximum_absolute_error" => 3.2526065174565133e-19,
+            "safety_factor" => 10.0,
+            "name" => "audit.total_soil_respired_step",
+            "absolute_tolerance" => 3.2526065174565133e-18,
+        )
+        @test fields["audit.turbation_delta_litter"] == Dict(
+            "family" => "flux",
+            "observed_maximum_absolute_error" => 5.551115123125783e-17,
+            "safety_factor" => 10.0,
+            "name" => "audit.turbation_delta_litter",
+            "absolute_tolerance" => 5.551115123125783e-16,
+        )
+        @test fields["audit.turbation_litter_column_residual"] == Dict(
+            "family" => "flux",
+            "observed_maximum_absolute_error" => 9.367506770274758e-17,
+            "safety_factor" => 10.0,
+            "name" => "audit.turbation_litter_column_residual",
+            "absolute_tolerance" => 9.367506770274758e-16,
+        )
     end
+end
+
+@testset "Stage C calibration documentation binds the three-site contract" begin
+    readme = read(joinpath(@__DIR__, "README.md"), String)
+    @test occursin("Real three-site calibration", readme)
+    @test occursin("Bog", readme)
+    @test occursin("Fen", readme)
+    @test occursin(r"active\s+mineral turbation", readme)
+    @test occursin(
+        "issue-110-gf-guy-stage-c-diagnostic-v2/measurement_replay_receipt.toml",
+        readme,
+    )
+    @test occursin(
+        "80b90e3ca60a525cdc1dfdfbad25bda7c2efea2ac7cf3a93a38f8abddcf55f5a",
+        readme,
+    )
 end
 
 @testset "Stage C contract roundoff policy is receipt-bound" begin
@@ -219,7 +266,7 @@ end
     end
 end
 
-@testset "Stage C tolerances bind two measurement receipts" begin
+@testset "Stage C tolerances bind three measurement receipts" begin
     if isdefined(Main, :ClassicStageCToleranceContract)
         contract_module = Main.ClassicStageCToleranceContract
         schema_path = joinpath(@__DIR__, "schema.toml")
@@ -231,7 +278,7 @@ end
                 evidence_root = directory,
             )
             @test Set(getindex.(loaded.measurement_receipts, :site)) ==
-                  Set(("CA-Mer", "CA-WP1"))
+                  Set(("CA-Mer", "CA-WP1", "GF-Guy"))
             @test length(loaded.state) == 9
             @test length(loaded.checkpoint) == 8
             @test length(loaded.flux) == 25
@@ -274,7 +321,7 @@ end
     end
 end
 
-@testset "Stage C tolerances derive from the two measurement maps" begin
+@testset "Stage C tolerances derive from the three measurement maps" begin
     if isdefined(Main, :derive_stage_c_tolerances) &&
        isdefined(Main, :ClassicStageCToleranceContract)
         schema_path = joinpath(@__DIR__, "schema.toml")
@@ -299,10 +346,10 @@ end
                     schema_path;
                     evidence_root = directory,
                 )
-            @test loaded.state["post.litrmass"] == 2.0e-15 * 10.0
+            @test loaded.state["post.litrmass"] == 4.0e-15 * 10.0
             @test loaded.checkpoint["intermediate.after_pool_update_litrmass"] ==
-                  (2 * 2.0e-15) * 10.0
-            @test loaded.flux["audit.ltresveg"] == (3 * 2.0e-15) * 10.0
+                  (2 * 4.0e-15) * 10.0
+            @test loaded.flux["audit.ltresveg"] == (3 * 4.0e-15) * 10.0
             derived = TOML.parsefile(output)
             @test all(
                 !isabspath(measurement["evidence_id"]) for
