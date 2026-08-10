@@ -1,6 +1,8 @@
 using Test
 import TOML
 
+include(joinpath(@__DIR__, "..", "trajectory_bundle", "trajectory_bundle.jl"))
+
 const STAGE_B_SCHEMA_PATH =
     joinpath(@__DIR__, "..", "stage_b_snapshots", "schema.toml")
 const STAGE_C_RAW_SCHEMA_PATH = joinpath(@__DIR__, "schema.toml")
@@ -116,5 +118,14 @@ end
     @test length(unique(trajectory_names)) == 105
     @test trajectory_names[1:101] == raw_names
     @test Set(trajectory_names[102:105]) == STAGE_C_DERIVED_AUDITS
+    trajectory_delzw = only(
+        filter(field -> field["name"] == "initial.delzw", trajectory["field"]),
+    )
+    @test trajectory_delzw["section"] == "drivers"
+    @test trajectory_delzw["role"] == "external_forcing"
     validate_field_metadata(trajectory)
+    loaded = ClassicTrajectoryBundle.load_bundle_schema(
+        STAGE_C_TRAJECTORY_SCHEMA_PATH,
+    )
+    @test length(loaded["field"]) == 105
 end

@@ -184,6 +184,7 @@ function stage_c_oracle_fixture(
         stage_b_forcing,
         oracle_array(records, "forcing.wtable", (1,)),
         oracle_array(records, "forcing.nppmosstep", (1,)),
+        geometry.permeable_layer_thickness,
         Int32(0),
     )
     return (; state, parameters, forcing)
@@ -411,6 +412,7 @@ end
             fixture.forcing.stage_b,
             fixture.forcing.water_table,
             [nextfloat(0.0)],
+            fixture.forcing.permeable_layer_thickness,
             fixture.forcing.leap_year,
         )
         @test_throws ArgumentError CLASSIC.advance_stage_c(

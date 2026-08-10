@@ -176,14 +176,16 @@ end
 """
     CLASSICPeatGeometryState{FT}
 
-Store the peat geometry that persists between C-scope daily transitions for
-one source-native CLASSIC tile. `FT` is the `Float32` or `Float64` precision
-shared by every geometry array.
+Store the peat geometry at a C-scope transition boundary for one source-native
+CLASSIC tile. `FT` is the `Float32` or `Float64` precision shared by every
+geometry array. Peat depth and soil depth recur between days; outer CLASS
+reinitializes `permeable_layer_thickness` at each transition.
 
 # Fields
 - `peat_depth`: Peat depth (`peatdep`) by tile [m].
-- `permeable_layer_thickness`: Permeable soil-layer thickness (`delzw`) by
-  tile and soil layer [m].
+- `permeable_layer_thickness`: Stage C output permeable soil-layer thickness
+  (`delzw`) by tile and soil layer [m]. The next transition receives a fresh
+  value through [`CLASSICStageCForcing`](@ref).
 - `soil_depth`: Soil-column depth (`soildpth`) by tile [m].
 
 # Examples
@@ -227,9 +229,9 @@ the `Float32` or `Float64` precision shared by every component.
 - `shared_pools`: Inherited PFT litter and soil-organic-carbon pools, including
   pools advanced with peat-specific rates on peat tiles [kg C m⁻²].
 - `peat_moss`: Peat-and-moss carbon pools [kg C m⁻²].
-- `geometry`: Authoritative recurrent peat and soil-column geometry carried to
-  the next day; its `permeable_layer_thickness` supplies Stage C `delzw` even
-  when `stage_b.delzw` differs [m].
+- `geometry`: Peat and soil-column geometry. Peat depth and soil depth recur;
+  `permeable_layer_thickness` is the preceding Stage C result and is replaced
+  by the next day's outer-CLASS forcing [m].
 
 # Examples
 ```julia
@@ -397,8 +399,8 @@ by the Stage B parameters, coefficients, and scalar temperature threshold.
 
 # Fields
 - `stage_b`: Shared Stage B soil-carbon parameters. Its `zbot` and `zbotw` are
-  read-only coordinates in Stage C; recurrent `delzw` comes from
-  `CLASSICStageCState.geometry`.
+  read-only coordinates in Stage C; `delzw` is supplied daily through
+  [`CLASSICStageCForcing`](@ref).
 - `peat_base_soil_rate`: Peat soil-carbon base rates (`bsratesc_peat`) for the
   15 source parameter categories [kg C kgC⁻¹ yr⁻¹].
 - `moss_litter_rate`: Moss litter base rates (`bsratelt_moss`) for the two moss
@@ -555,7 +557,7 @@ end
 
 Compose one day of Stage B forcing with the external inputs to the peat and
 moss carbon pathways. `FT` is the `Float32` or `Float64` precision shared by
-the Stage B forcing and the two floating-point driver arrays.
+the Stage B forcing and the three floating-point driver arrays.
 
 # Fields
 - `stage_b`: Shared Stage B daily forcing.
@@ -563,6 +565,8 @@ the Stage B forcing and the two floating-point driver arrays.
   flooded and positive values are below the surface [m].
 - `moss_npp`: Living-moss production (`nppmosstep`) by tile
   [kg C m⁻² step⁻¹].
+- `permeable_layer_thickness`: Outer-CLASS permeable soil-layer thickness
+  (`delzw`) at the transition start [m].
 - `leap_year`: Binary source leap-year switch (`leapnow`) [-].
 
 # Examples
@@ -573,6 +577,7 @@ function add_stage_c_forcing(stage_b::CLASSICForcing{FT}) where {FT}
         stage_b,
         zeros(FT, 1),
         zeros(FT, 1),
+        fill(FT(0.1), 1, N_SOIL_LAYERS),
         Int32(0),
     )
 end
@@ -582,18 +587,31 @@ struct CLASSICStageCForcing{FT <: AbstractFloat}
     stage_b::CLASSICForcing{FT}
     water_table::Vector{FT}
     moss_npp::Vector{FT}
+    permeable_layer_thickness::Matrix{FT}
     leap_year::Int32
     function CLASSICStageCForcing(
         stage_b::CLASSICForcing{FT},
         water_table::Vector{FT},
         moss_npp::Vector{FT},
+        permeable_layer_thickness::Matrix{FT},
         leap_year::Int32,
     ) where {FT <: AbstractFloat}
         _check_stage_c_shape(water_table, "water_table", (1,))
         _check_stage_c_shape(moss_npp, "moss_npp", (1,))
+        _check_stage_c_shape(
+            permeable_layer_thickness,
+            "permeable_layer_thickness",
+            (1, N_SOIL_LAYERS),
+        )
         leap_year in (Int32(0), Int32(1)) ||
             throw(ArgumentError("leap_year must be the binary switch 0 or 1"))
-        return new{FT}(stage_b, water_table, moss_npp, leap_year)
+        return new{FT}(
+            stage_b,
+            water_table,
+            moss_npp,
+            permeable_layer_thickness,
+            leap_year,
+        )
     end
 end
 
@@ -3269,8 +3287,8 @@ end
     advance_stage_c(state, parameters, forcing)
 
 Apply one CLASSIC v2.0 C-scope soil-carbon transition in pinned Fortran call
-order. The input state is not mutated. Recurrent peat geometry in `state` is
-authoritative; `parameters.stage_b.delzw` is not used by this transition.
+order. The input state is not mutated. Peat depth and soil depth recur from
+`state`; outer CLASS supplies transition-start `delzw` through `forcing`.
 
 # Arguments
 - `state`: Complete shared, peat-and-moss, and geometry state at day start.
@@ -3373,6 +3391,10 @@ function _advance_stage_c_cached!(
     phases = transition.phases
     _zero_stage_c_audit!(audit)
     _copy_stage_c_state!(next_state, state)
+    copyto!(
+        next_geometry.permeable_layer_thickness,
+        forcing.permeable_layer_thickness,
+    )
     _apply_transfer!(next_shared, forcing.stage_b.competition)
     _apply_transfer!(next_shared, forcing.stage_b.land_use)
     _apply_transfer!(next_shared, forcing.stage_b.harvest)

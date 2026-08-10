@@ -280,18 +280,26 @@ end
         stage_b = stage_b_forcing()
         water_table = [-0.15]
         moss_npp = [0.001]
+        permeable_layer_thickness = fill(0.1, 1, 20)
         forcing = CLASSIC.CLASSICStageCForcing(
             stage_b,
             water_table,
             moss_npp,
+            permeable_layer_thickness,
             Int32(1),
         )
 
-        @test propertynames(forcing) ==
-              (:stage_b, :water_table, :moss_npp, :leap_year)
+        @test propertynames(forcing) == (
+            :stage_b,
+            :water_table,
+            :moss_npp,
+            :permeable_layer_thickness,
+            :leap_year,
+        )
         @test forcing.stage_b === stage_b
         @test forcing.water_table === water_table
         @test forcing.moss_npp === moss_npp
+        @test forcing.permeable_layer_thickness === permeable_layer_thickness
         @test forcing.leap_year == Int32(1)
         for position in (-0.15, 0.0, 0.15)
             signed_water_table = [position]
@@ -299,6 +307,7 @@ end
                 stage_b,
                 signed_water_table,
                 moss_npp,
+                permeable_layer_thickness,
                 Int32(1),
             )
             @test signed_forcing.water_table === signed_water_table
@@ -307,12 +316,21 @@ end
             stage_b,
             zeros(Float64, 2),
             moss_npp,
+            permeable_layer_thickness,
             Int32(1),
         )
         @test_throws ArgumentError CLASSIC.CLASSICStageCForcing(
             stage_b,
             water_table,
             zeros(Float64, 2),
+            permeable_layer_thickness,
+            Int32(1),
+        )
+        @test_throws ArgumentError CLASSIC.CLASSICStageCForcing(
+            stage_b,
+            water_table,
+            moss_npp,
+            zeros(Float64, 2, 20),
             Int32(1),
         )
         for leap_year in Int32[-1, 2]
@@ -320,6 +338,7 @@ end
                 stage_b,
                 water_table,
                 moss_npp,
+                permeable_layer_thickness,
                 leap_year,
             )
         end
@@ -327,6 +346,7 @@ end
             stage_b,
             water_table,
             moss_npp,
+            permeable_layer_thickness,
             Int32(0),
         ) isa CLASSIC.CLASSICStageCForcing
     end
@@ -513,10 +533,26 @@ end
     end
 end
 
-@testset "CLASSIC Stage C recurrence owns dynamic layer thickness" begin
+@testset "CLASSIC Stage C receives daily layer thickness from outer CLASS" begin
     stage_b = stage_b_parameters()
     state = stage_c_state()
     @test state.geometry.permeable_layer_thickness != stage_b.delzw
+    original_delzw = copy(state.geometry.permeable_layer_thickness)
+    parameters = stage_c_parameters(
+        stage_b;
+        peatland_type = Int32[0],
+        moss_type = Int32[0],
+    )
+    forcing = CLASSIC.CLASSICStageCForcing(
+        stage_b_forcing(),
+        [0.2],
+        [0.0],
+        stage_b.delzw,
+        Int32(0),
+    )
+    transition = CLASSIC.advance_stage_c(state, parameters, forcing)
+    @test transition.state.geometry.permeable_layer_thickness == stage_b.delzw
+    @test state.geometry.permeable_layer_thickness == original_delzw
 end
 
 function branch_state(;
@@ -543,9 +579,14 @@ end
 
 @testset "CLASSIC Stage C Fen respiration follows the Fen branch" begin
     state = branch_state()
-    forcing =
-        CLASSIC.CLASSICStageCForcing(stage_b_forcing(), [-0.1], [0.0], Int32(0))
     shared = stage_b_parameters()
+    forcing = CLASSIC.CLASSICStageCForcing(
+        stage_b_forcing(),
+        [-0.1],
+        [0.0],
+        shared.delzw,
+        Int32(0),
+    )
     fen = CLASSIC.advance_stage_c(
         state,
         stage_c_parameters(
@@ -581,8 +622,13 @@ end
         peatland_type = Int32[0],
         moss_type = Int32[2],
     )
-    forcing =
-        CLASSIC.CLASSICStageCForcing(stage_b_forcing(), [0.2], [0.0], Int32(0))
+    forcing = CLASSIC.CLASSICStageCForcing(
+        stage_b_forcing(),
+        [0.2],
+        [0.0],
+        parameters.stage_b.delzw,
+        Int32(0),
+    )
     transition = CLASSIC.advance_stage_c(state, parameters, forcing)
     respiration = transition.audit.upland_moss_soil_respiration[1, 1]
     expected = state.peat_moss.upland_moss_soil_carbon[1, 1] - respiration
@@ -596,8 +642,13 @@ end
 
 @testset "CLASSIC Stage C turbates only shared non-peat pools" begin
     stage_b = stage_b_parameters(; turbation_on = true, biodiffus = 3.57059e-7)
-    forcing =
-        CLASSIC.CLASSICStageCForcing(stage_b_forcing(), [0.2], [0.0], Int32(0))
+    forcing = CLASSIC.CLASSICStageCForcing(
+        stage_b_forcing(),
+        [0.2],
+        [0.0],
+        stage_b.delzw,
+        Int32(0),
+    )
     for (peatland_type, moss_type) in
         ((Int32[0], Int32[0]), (Int32[0], Int32[2]))
         state = branch_state(; shared_litter = 1.0, shared_soil = 2.0)
@@ -663,12 +714,14 @@ end
                 stage_b_forcing(FT),
                 zeros(FT, 1),
                 zeros(FT, 1),
+                stage_b.delzw,
                 Int32(0),
             )
             second_forcing = CLASSIC.CLASSICStageCForcing(
                 stage_b_forcing(FT),
                 zeros(FT, 1),
                 zeros(FT, 1),
+                stage_b.delzw,
                 Int32(0),
             )
             first_forcing.stage_b.competition.litter[1, 1, 1] = FT(1)
@@ -818,12 +871,14 @@ end
             first_shared,
             FT[0.12],
             FT[0.02],
+            stage_b.delzw,
             Int32(0),
         )
         second_forcing = CLASSIC.CLASSICStageCForcing(
             second_shared,
             FT[0.18],
             FT[0.03],
+            stage_b.delzw,
             Int32(0),
         )
         day = FT(24 * 60 * 60)
