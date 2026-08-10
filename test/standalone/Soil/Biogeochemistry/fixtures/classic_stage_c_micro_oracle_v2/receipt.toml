@@ -1,0 +1,56 @@
+schema_version = 2
+status = "proposal_complete"
+promotion_status = "not_committed"
+oracle_kind = "source_backed_fortran_microdriver"
+synthetic_inputs = true
+invented_outputs = false
+fixture = "one_tile_twenty_layer_bog_sphagnum_one_day"
+source_commit = "7dd82c9a48a7c8beb6455a229888c90ba20d8eff"
+driver_sha256 = "ef410e3ae5fd13f0bfe77c1ace73c7623babb6997cdc7d27bec759ff75dab93a"
+executable_sha256 = "768ddd930967de833ea227c32ae500bb090685ff58fd014ccae9e6d6838c4b0f"
+output_sha256 = "11885ef02a03bcf0c2687dd88bc352f0f65eaf790d3d9971215ebc9bba4aac52"
+validator_sha256 = "fa96c5e00304f0cc980ca6d861280a4db2c2aed3b22b6025a98ef45935eb5abc"
+validation_sha256 = "fee4b2f62e9b0109827ba8e8c328cb9e464e6310bc128f272bacd357543bdd30"
+output_lines = 3102
+output_bytes = 209906
+record_count = 3097
+deterministic_rerun_exact = true
+parser_status = "pass"
+real_format = "ES26.17E3 decimal plus IEEE-754 binary64 Z16.16"
+
+[compiler]
+identity = "GNU Fortran (GCC) 12.2.0"
+executable_sha256 = "2aeda92c72cc93b5f72e99d27cef97a792f5f2b68b0eff332677e1634e2a661c"
+flags = "-O3 -g -fdefault-real-8 -ffree-line-length-none -fbacktrace -ffpe-trap=invalid,zero,overflow -fbounds-check -I objectFiles"
+
+[objects]
+classicParams = "ea2b8dd71fac81bafe50ab2576951224a7aa9e38725b831c0c9ac25d8bce9b98"
+peatlandsMod = "2e76a12cc5f1d7d82851e7629e919b077b163755d5f26fd6efa57de07d936b0b"
+mossMod = "346557dbafbd37c6e4db4caaec4a1ce60a7e1c88b656949a8465c76ce1e250b0"
+heterotrophicRespirationMod = "59daee09ad6b4acddaab9d168a550db62116acdc3bc0d27b789688430dc11ccf"
+
+[sources]
+classicParams = "ec1a507d402a3dd2def95c1906b9cf5b320058094425729c38615d7e334f7f4b"
+peatlandsMod = "0bac7bc055c2a803f1be44f6077932eb2fbc08bb3604dda8da579dfb3187c59b"
+mossMod = "4a66f6a90c93f31d83c1bf80d3d4b95e678177a8634b8c148fcd9cea8486b729"
+heterotrophicRespirationMod = "f161c80c735e0d71bf3b0385e074f970be194012acf7a881c2e30d725ec28a7c"
+ctemDriver = "6ef1fa32466d7e73e3b59b4686d14bda52bc3af30b6f92bdc022f45677d66feb"
+
+[call_order]
+steps = ["heterotrophicRespiration", "updatePoolsHetResp", "updateMossC", "static_peat_storage_reset", "peatDayEnd"]
+external_forcing = ["nppmosstep"]
+owned_state = ["litrmass", "soilcmas", "Cmossmas", "litrmsmoss", "peatSoilC", "upMossSoilC", "peatdep", "delzw", "soildpth"]
+
+[counts]
+pre = 602
+forcing = 2
+static = 62
+input = 178
+parameter = 80
+respiration = 603
+after_pool = 602
+pool_flux = 340
+after_moss = 1
+final_reset = 3
+final_geometry = 22
+final = 602

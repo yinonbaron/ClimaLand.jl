@@ -86,6 +86,9 @@ end
         :_mix_column_cached!,
         :_turbate!,
         :advance_stage_b!,
+        :_stage_c_respiration_cached!,
+        :_stage_c_pool_update_cached!,
+        :CLASSICStageCCache,
         :DailyAdvance,
     )
         @test Base.Docs.hasdoc(CLASSIC, name)

@@ -202,3 +202,9 @@ end
 @safetestset "CLASSIC biogeochemistry kernels" begin
     include("standalone/Soil/Biogeochemistry/classic.jl")
 end
+@safetestset "CLASSIC Stage C carbon state" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_c.jl")
+end
+@safetestset "CLASSIC Stage C Fortran oracle" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_c_oracle.jl")
+end
