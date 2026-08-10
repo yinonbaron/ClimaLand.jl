@@ -103,6 +103,9 @@ end
     @test Set(raw_names) == expected
     @test "initial.delzw" in raw_names
     @test !("static.delzw" in raw_names)
+    raw_delzw =
+        only(filter(field -> field["name"] == "initial.delzw", raw["field"]))
+    @test raw_delzw["role"] == "external_forcing"
     validate_field_metadata(raw)
 end
 

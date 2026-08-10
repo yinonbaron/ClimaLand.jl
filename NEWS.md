@@ -2,6 +2,11 @@ ClimaLand.jl Release Notes
 ========================
 main
 ----
+- ![][badge-✨feature] Add the standalone CLASSIC Stage C peat-and-moss
+  soil-carbon model, exported daily-advance API, and source-pinned one-step
+  and seasonal Fortran-oracle validation. Issues
+  [#108](https://github.com/yinonbaron/ClimaLand.jl/issues/108) and
+  [#109](https://github.com/yinonbaron/ClimaLand.jl/issues/109).
 - ![][badge-✨feature] Add an explicit fresh-reference mode for all five
   Representative biogeochemistry comparisons. The Validation Runner now uses
   one verified shared Fortran build, isolated parallel model workers, strict

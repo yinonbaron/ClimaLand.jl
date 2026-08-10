@@ -397,7 +397,7 @@ dimensions = ["tile", "soil_layer"]
 dtype = "float64"
 name = "initial.delzw"
 phase = "pre_state"
-role = "owned_state"
+role = "external_forcing"
 shape = [1, 20]
 units = "m"
 [[field]]
