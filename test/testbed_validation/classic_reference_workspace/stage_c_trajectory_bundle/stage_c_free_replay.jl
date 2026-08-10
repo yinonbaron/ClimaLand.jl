@@ -230,6 +230,8 @@ function stage_c_free_replay(
             reports,
             (;
                 index = step.index,
+                time_start = step.time_start,
+                time_end = step.time_end,
                 state_error,
                 flux_error,
                 checkpoint_error,

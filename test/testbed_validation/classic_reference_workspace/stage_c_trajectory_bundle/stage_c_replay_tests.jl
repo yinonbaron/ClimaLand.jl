@@ -10,8 +10,125 @@ import TOML
     if isfile(adapter_path) && isfile(replay_path)
         include(adapter_path)
         include(replay_path)
+        include(joinpath(@__DIR__, "stage_c_tolerance_contract.jl"))
         @test isdefined(Main, :ClassicStageCCallbackAdapter)
         @test isdefined(Main, :ClassicStageCFreeReplay)
+        @test isdefined(Main, :ClassicStageCToleranceContract)
+    end
+end
+
+@testset "Stage C replay preserves chronology for failure localization" begin
+    if isdefined(Main, :ClassicStageCFreeReplay) &&
+       isdefined(Main, :ClassicStageCToleranceContract)
+        replay_module = Main.ClassicStageCFreeReplay
+        tolerance_module = Main.ClassicStageCToleranceContract
+        classic = Main.ClassicStageCCallbackAdapter.CLASSIC
+        pool_shape = (1, classic.N_CATEGORIES, classic.N_SOIL_LAYERS)
+        layer_shape = (1, classic.N_SOIL_LAYERS)
+        pool = zeros(Float64, pool_shape)
+        layer = zeros(Float64, layer_shape)
+        tile = zeros(Float64, 1)
+        time_start = DateTime(2001, 1, 1)
+        time_end = time_start + Day(1)
+        reference_state = Dict(
+            "post.litrmass" => copy(pool),
+            "post.soilcmas" => copy(pool),
+            "intermediate.after_pool_update_moss_litter" => copy(layer),
+            "intermediate.after_pool_update_upland_moss_soil_carbon" =>
+                copy(layer),
+            "intermediate.after_moss_update_biomass" => copy(tile),
+            "intermediate.after_pool_update_peat_soil_carbon" => copy(tile),
+            "post.peat_depth" => copy(tile),
+            "post.delzw" => copy(layer),
+            "post.soil_depth" => copy(tile),
+        )
+        audits = Dict(
+            "audit.static_peat_reset_correction" => copy(tile),
+            "audit.ltresveg" => copy(pool),
+            "audit.scresveg" => copy(pool),
+            "audit.peat_soil_respiration" => copy(tile),
+            "audit.moss_litter_respired_step" => copy(layer),
+            "audit.upland_moss_soil_respiration" => copy(layer),
+            "audit.litter_clamp_correction" => copy(pool),
+            "audit.soil_clamp_correction" => copy(pool),
+        )
+        drivers = Dict(
+            "initial.delzw" => copy(layer),
+            "forcing.moss_npp" => copy(tile),
+        )
+        replay = (;
+            static_data = Dict("static.deltat" => [1.0]),
+            initial_state = Dict(
+                "pre.litrmass" => copy(pool),
+                "pre.soilcmas" => copy(pool),
+                "initial.moss_litter" => copy(layer),
+                "initial.upland_moss_soil_carbon" => copy(layer),
+                "initial.moss_biomass" => copy(tile),
+                "initial.peat_soil_carbon" => copy(tile),
+                "initial.peat_depth" => copy(tile),
+                "initial.soil_depth" => copy(tile),
+            ),
+            steps = [(;
+                index = 1,
+                time_start,
+                time_end,
+                drivers,
+                reference_state,
+                audit_diagnostics = audits,
+            )],
+        )
+        transition = function (_, _, _, _, _)
+            actual_litter = copy(pool)
+            actual_litter[1] = 1.0
+            return (;
+                state = Dict(
+                    "post.litrmass" => actual_litter,
+                    "post.soilcmas" => copy(pool),
+                    "post.moss_litter" => copy(layer),
+                    "post.upland_moss_soil_carbon" => copy(layer),
+                    "post.moss_biomass" => copy(tile),
+                    "post.peat_soil_carbon" => copy(tile),
+                    "post.peat_depth" => copy(tile),
+                    "post.delzw" => copy(layer),
+                    "post.soil_depth" => copy(tile),
+                ),
+                recurrent_state = Dict(
+                    "litrmass" => copy(pool),
+                    "soilcmas" => copy(pool),
+                    "moss_litter" => copy(layer),
+                    "upland_moss_soil_carbon" => copy(layer),
+                    "moss_biomass" => copy(tile),
+                    "peat_soil_carbon" => copy(tile),
+                    "peat_depth" => copy(tile),
+                    "soil_depth" => copy(tile),
+                ),
+                checkpoints = Dict(
+                    name => copy(values) for
+                    (name, values) in reference_state if
+                    startswith(name, "intermediate.")
+                ),
+                audits = deepcopy(audits),
+            )
+        end
+        report = replay_module.stage_c_free_replay(
+            replay,
+            transition;
+            budget_atol = 2.0,
+        )
+        tolerances = (;
+            state = Dict(name => 0.0 for name in keys(report.max_state_errors)),
+            checkpoint = Dict(
+                name => 0.0 for name in keys(report.max_checkpoint_errors)
+            ),
+            flux = Dict(name => 0.0 for name in keys(report.max_flux_errors)),
+            sha256 = repeat("a", 64),
+        )
+        evaluation =
+            tolerance_module.evaluate_stage_c_replay(report, tolerances)
+        failure = only(evaluation.failure_localization)
+        @test failure["field"] == "post.litrmass"
+        @test failure["time_start"] == string(time_start)
+        @test failure["time_end"] == string(time_end)
     end
 end
 
