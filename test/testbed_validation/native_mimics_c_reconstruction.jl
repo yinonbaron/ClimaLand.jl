@@ -939,7 +939,7 @@ function write_report(
     return path
 end
 
-"""Run the pinned prespin, long-spin, and historical MIMICS-C stages."""
+"""Run either the complete pinned MIMICS-C chain or its historical stage."""
 function run_case(
     initial_state,
     stages,
@@ -957,9 +957,10 @@ function run_case(
     carbon_budget,
 )
     expected_names = (:prespin, :spin, :historical)
-    getproperty.(stages, :name) == expected_names || throw(
+    stage_names = getproperty.(stages, :name)
+    stage_names in (expected_names, (:historical,)) || throw(
         ArgumentError(
-            "MIMICS-C stages must be ordered $(join(expected_names, ", "))",
+            "MIMICS-C stages must be the complete chain or historical only",
         ),
     )
     stage_results = NamedTuple[]

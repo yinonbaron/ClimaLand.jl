@@ -1,0 +1,102 @@
+using Test
+
+include(
+    joinpath(
+        @__DIR__,
+        "..",
+        "..",
+        "docs",
+        "src",
+        "tutorials",
+        "integrated",
+        "historical_testbed_comparison.jl",
+    ),
+)
+
+const HistoricalTutorial = HistoricalTestbedComparisonTutorial
+
+@testset "historical site tutorial entry point" begin
+    api = HistoricalTutorial.historical_site_api()
+    @test Set(api.available_historical_site_models()) ==
+          Set(HistoricalTutorial.MODELS)
+
+    calls = NamedTuple[]
+    function fake_runner(model; cell_id, output_dir, workers)
+        push!(calls, (; model, cell_id, output_dir, workers))
+        series = (;
+            values = ones(114),
+            units = "kg C m-2",
+            aggregation = "annual",
+        )
+        return (;
+            model,
+            cell_id,
+            site = (; longitude = -75.0, latitude = 8.53, pft = 14),
+            years = 1901:2014,
+            initial_state_source = (;
+                artifact = "pinned-test-artifact",
+                boundary = "post_spinup",
+            ),
+            stages = (:historical,),
+            output = joinpath(output_dir, "historical.nc"),
+            report = joinpath(output_dir, "comparison.toml"),
+            diagnostics = Dict(
+                "plant_carbon" => series,
+                "soil_carbon" => series,
+                "gpp" => series,
+                "autotrophic_respiration" => series,
+                "heterotrophic_respiration" => series,
+                "model_specific" => Dict("pool" => series),
+            ),
+            comparison = Dict(
+                "retained" => Dict(
+                    "maximum_absolute_error" => 1.0e-8,
+                    "atol" => 2.0e-8,
+                    "rtol" => 1.0e-6,
+                    "all_match" => true,
+                ),
+            ),
+            provenance = Dict(
+                "fortran_executed" => false,
+                "spinup_executed" => false,
+            ),
+            passed = true,
+        )
+    end
+
+    mktempdir() do directory
+        plotted = Ref(false)
+        plotter(output, results, summaries) = begin
+            plotted[] = true
+            @test output == directory
+            @test length(results) == 5
+            @test all(
+                length(summary.common["gpp"]) == 114 for
+                summary in summaries
+            )
+            (; common_path = "common.png")
+        end
+        table_writer(path, rows) = begin
+            @test length(rows) == 5
+            @test all(row.passed for row in rows)
+            path
+        end
+        result = HistoricalTutorial.main(
+            ["--output", directory, "--workers", "2"];
+            runner = fake_runner,
+            plotter,
+            table_writer,
+            execution_setup = () -> nothing,
+        )
+
+        @test plotted[]
+        @test getproperty.(calls, :model) == collect(HistoricalTutorial.MODELS)
+        @test all(call.cell_id == 10997 for call in calls)
+        @test all(call.workers == 2 for call in calls)
+        @test all(run.stages == (:historical,) for run in result.results)
+        @test all(
+            !run.provenance["fortran_executed"] &&
+            !run.provenance["spinup_executed"] for run in result.results
+        )
+    end
+end

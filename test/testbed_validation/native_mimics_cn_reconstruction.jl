@@ -1078,8 +1078,12 @@ function run_case(
     deflatelevel = 0,
 )
     expected = (:prespin, :spin, :spin_continuation, :historical)
-    getproperty.(stages, :name) == expected ||
-        throw(ArgumentError("MIMICS-CN stages must be ordered $expected"))
+    stage_names = getproperty.(stages, :name)
+    stage_names in (expected, (:historical,)) || throw(
+        ArgumentError(
+            "MIMICS-CN stages must be the complete chain or historical only",
+        ),
+    )
     current_state = initial_state
     stage_results = NamedTuple[]
     stage_budgets = Dict{String, Any}()

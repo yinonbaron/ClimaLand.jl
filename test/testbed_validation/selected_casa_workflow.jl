@@ -739,37 +739,102 @@ function compare_initialization_reference(
     return comparison
 end
 
+function compare_restart_reference(
+    reference,
+    initial_state,
+    collection,
+    concurrency_budget;
+    source = "native_julia",
+    boundary = "normal_spin",
+)
+    expected = reference.configuration[source]["boundary"][boundary]
+    tolerance = reference.configuration["tolerance"]["$(source)_boundary"]
+    haskey(tolerance, boundary) && (tolerance = tolerance[boundary])
+    comparison = compare_snapshot(
+        state_snapshot(initial_state),
+        expected,
+        tolerance,
+        collection,
+        reference.indices,
+        concurrency_budget,
+    )
+    comparison["reference"] = reference.path
+    comparison["provenance"] = reference.provenance
+    comparison["source"] = source
+    comparison["boundary"] = boundary
+    return comparison
+end
+
+"Load one pinned stage boundary into a freshly constructed model state."
+function restart_state!(
+    state,
+    reference,
+    cell_id;
+    source = "native_julia",
+    boundary = "normal_spin",
+)
+    index = get(reference.indices.by_id, Int(cell_id), nothing)
+    isnothing(index) && error("Pinned CASA reference has no cell $cell_id")
+    values = reference.configuration[source]["boundary"][boundary]
+    for (name, reference_values) in values
+        component_name, variable = Symbol.(split(name, '.'))
+        component = getproperty(state, component_name)
+        fill!(parent(getproperty(component, variable)), reference_values[index])
+    end
+    return state
+end
+
 function compare_historical_reference(
     reference,
     path,
     collection,
     concurrency_budget,
 )
-    expected = reference.configuration["native_julia"]["historical"]
-    sample_days = Int.(expected["sample_days"])
-    tolerance = reference.configuration["tolerance"]["native_julia_historical"]
-    variables = Dict(
-        name => values for (name, values) in expected if name != "sample_days"
-    )
-    actual = NCDatasets.NCDataset(path) do output
-        Dict(
-            name => vec(
-                Array(output[replace(name, "." => "__")][:, sample_days]),
-            ) for name in keys(variables)
+    source_comparisons = Dict{String, Any}()
+    for source in ("fresh_fortran", "native_julia")
+        expected = get(
+            reference.configuration[source],
+            "historical",
+            Dict{String, Any}(),
         )
+        isempty(expected) && continue
+        sample_days = Int.(expected["sample_days"])
+        variables = Dict(
+            name => values for
+            (name, values) in expected if name != "sample_days"
+        )
+        isempty(variables) && continue
+        tolerance =
+            reference.configuration["tolerance"]["$(source)_historical"]
+        actual = NCDatasets.NCDataset(path) do output
+            Dict(
+                name => vec(
+                    Array(
+                        output[replace(name, "." => "__")][:, sample_days],
+                    ),
+                ) for name in keys(variables)
+            )
+        end
+        comparison = compare_snapshot(
+            actual,
+            variables,
+            tolerance,
+            collection,
+            reference.indices,
+            concurrency_budget,
+        )
+        comparison["sample_days"] = sample_days
+        comparison["pfts"] =
+            sort!(unique(getproperty.(collection.cells, :pft)))
+        comparison["forcing_regimes"] =
+            sort!(unique(vcat(getproperty.(collection.cells, :reasons)...)))
+        source_comparisons[source] = comparison
     end
-    comparison = compare_snapshot(
-        actual,
-        variables,
-        tolerance,
-        collection,
-        reference.indices,
-        concurrency_budget,
+    native_comparison = get(
+        source_comparisons,
+        "native_julia",
+        Dict("all_match" => true),
     )
-    comparison["sample_days"] = sample_days
-    comparison["pfts"] = sort!(unique(getproperty.(collection.cells, :pft)))
-    comparison["forcing_regimes"] =
-        sort!(unique(vcat(getproperty.(collection.cells, :reasons)...)))
     annual = compare_annual_reference(
         reference,
         path,
@@ -780,9 +845,12 @@ function compare_historical_reference(
         "output" => Dict("records" => output_records(path)),
         "reference" => reference.path,
         "provenance" => reference.provenance,
-        "selected_dates" => comparison,
+        "selected_dates" => native_comparison,
+        "source" => source_comparisons,
         "annual" => annual,
-        "all_match" => comparison["all_match"] && annual["all_match"],
+        "all_match" =>
+            all(report["all_match"] for report in values(source_comparisons)) &&
+            annual["all_match"],
     )
 end
 
@@ -1423,8 +1491,21 @@ function run_selected_case(
     comparison_policy = nothing,
     diagnostics = nothing,
     nonfinite_path = nothing,
+    initial_state = nothing,
+    restart_source = "native_julia",
+    restart_boundary = "normal_spin",
+    setup_override = nothing,
 )
-    setup = load_setup(configuration; collection)
+    setup =
+        isnothing(setup_override) ? load_setup(configuration; collection) :
+        setup_override
+    setup.configuration == configuration || throw(
+        ArgumentError("setup configuration does not match configuration"),
+    )
+    setup.collection.cells == collection.cells ||
+        throw(ArgumentError("setup collection does not match collection"))
+    run_initial_state =
+        isnothing(initial_state) ? setup.initial_state : initial_state
     active_diagnostics = if isnothing(diagnostics)
         default_diagnostics(configuration, setup)
     elseif diagnostics isa Function
@@ -1432,8 +1513,12 @@ function run_selected_case(
     else
         diagnostics
     end
+    historical_recovery =
+        getproperty.(stages, :name) == (:historical,) &&
+        !isnothing(initial_state)
     reference =
-        canonical_schedule(stages) && compare_references ?
+        (canonical_schedule(stages) || historical_recovery) &&
+        compare_references ?
         workflow_reference(
             configuration,
             collection;
@@ -1443,9 +1528,18 @@ function run_selected_case(
     initialization_comparison =
         isnothing(reference) ?
         Dict("skipped" => "reference comparison disabled") :
+        historical_recovery ?
+        compare_restart_reference(
+            reference,
+            run_initial_state,
+            collection,
+            concurrency_budget;
+            source = restart_source,
+            boundary = restart_boundary,
+        ) :
         compare_initialization_reference(
             reference,
-            setup.initial_state,
+            run_initial_state,
             collection,
             concurrency_budget,
         )
@@ -1463,7 +1557,7 @@ function run_selected_case(
         SelectedAfterStep(budget, configuration, stoichiometry)
     nonfinite_observer = NonfiniteObserver(
         setup.cell_ids,
-        setup.initial_state,
+        run_initial_state,
         active_diagnostics;
         path = nonfinite_path,
         model = configuration == :carbon_only ? "CASA-C" : "CASA-CN",
@@ -1544,6 +1638,12 @@ function run_selected_case(
         nitrogen_stage_budgets,
         passive_restoration,
     )
+        if Set(keys(carbon_stage_budgets)) == Set(("historical",))
+            reports = Dict("carbon" => carbon_stage_budgets["historical"])
+            isnothing(nitrogen_stage_budgets) ||
+                (reports["nitrogen"] = nitrogen_stage_budgets["historical"])
+            return reports
+        end
         reports = Dict(
             "carbon" => workflow_budget_report(
                 carbon_stage_budgets,
@@ -1567,7 +1667,7 @@ function run_selected_case(
         return reports
     end
     result = native_casa().run_case(
-        setup.initial_state,
+        run_initial_state,
         stages,
         output_root;
         model_for_stage,

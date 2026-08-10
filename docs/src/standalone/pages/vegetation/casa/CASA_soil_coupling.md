@@ -5,6 +5,11 @@
 standard `AbstractLandModel` initialization, cache, tendency, and
 ClimaTimeSteppers paths.
 
+For a complete site-level example that restores each soil model's pinned
+post-spinup state and compares the 1901--2014 Julia trajectory with retained
+Fortran evidence, see
+[Historical coupled-biogeochemistry comparison at cell 10997](@ref).
+
 The plant's temporal mode is retained by the coupled model. Use
 `CASA.LegacyDaily()` with a one-day Forward Euler step when the plant and an
 ordered CASA or MIMICS soil map are serving as an archive oracle. Use

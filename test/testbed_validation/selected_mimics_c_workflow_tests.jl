@@ -787,3 +787,54 @@ end
         ]
     end
 end
+
+@testset "MIMICS-C historical restart selects one pinned cell" begin
+    collection = mimics_c_test_collection()
+    reference = mimics_c_test_reference()
+    reference["oracle"]["boundary"]["spin"] = Dict(
+        name => [Float64(index), Float64(index + 100)] for
+        (index, name) in enumerate(SelectedMIMICSC.BOUNDARY_NAMES)
+    )
+    write_mimics_c_test_reference(reference) do reference_path, scope_path
+        loaded = SelectedMIMICSC.workflow_reference(
+            collection;
+            path = reference_path,
+            comparison_policy = mimics_c_test_policy(),
+            scope_manifest_path = scope_path,
+        )
+        restart = SelectedMIMICSC.historical_restart(loaded, [22])
+        @test restart.stage == :spin
+        @test restart.cell_ids == [22]
+        @test all(
+            restart.values[name] == [Float64(index + 100)] for
+            (index, name) in enumerate(SelectedMIMICSC.BOUNDARY_NAMES)
+        )
+    end
+    @test_throws ArgumentError SelectedMIMICSC.historical_restart(
+        (; eligible_ids = [11], indices = (; by_id = Dict(11 => 1))),
+        [11, 22],
+    )
+end
+
+@testset "MIMICS-C historical restart restores hidden plant stoichiometry" begin
+    collection = mimics_c_test_collection()
+    setup = SelectedMIMICSC.load_setup(;
+        collection = TestbedReferenceCellComparisons.subset(collection, [11]),
+    )
+    setup.initial_state.casa_plant.c_leaf .= 2
+    casa = SelectedMIMICSC.native_mimics.casa()
+    tracker = casa.CarbonOnlyPlantStoichiometryTracker(
+        setup.grid,
+        setup.built.parameters,
+    )
+
+    casa.restore_stoichiometry!(
+        tracker,
+        setup.initial_state,
+    )
+
+    expected =
+        2 * setup.built.parameters[only(setup.grid).pft].plant_nitrogen_ratio[1]
+    @test only(tracker.stoichiometry.nitrogen) == expected
+    @test isnothing(tracker.active_stage)
+end

@@ -32,6 +32,10 @@ tutorials = [
         "Data processing" => "integrated/fluxnet_data.jl",
         "Visualization" => "integrated/fluxnet_vis.jl",
     ],
+    "Comparing coupled biogeochemistry" => [
+        "Historical Representative site" =>
+            "integrated/historical_testbed_comparison.jl",
+    ],
     "Running global simulations" => [
         "Bucket" => "global/bucket.jl",
         "Snow, soil, canopy" => "global/snowy_land.jl",

@@ -6,6 +6,9 @@ standalone_models = [
         "Plant carbon" => [
             "CASA model" => "standalone/pages/vegetation/casa/CASA_model.md",
             "CASA-soil coupling" => "standalone/pages/vegetation/casa/CASA_soil_coupling.md",
+            "Historical testbed comparison" =>
+                "standalone/pages/vegetation/casa/" *
+                "historical_testbed_comparison.md",
         ]
         "Radiative transfer" => [
             "Beer model" => "standalone/pages/vegetation/radiative_transfer/beer_model.md",

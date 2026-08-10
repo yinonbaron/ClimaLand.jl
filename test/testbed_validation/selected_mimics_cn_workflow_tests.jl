@@ -129,6 +129,33 @@ end
     )
 end
 
+@testset "MIMICS-CN historical restart selects one pinned cell" begin
+    collection = mimics_cn_test_collection()
+    reference = mimics_cn_test_reference()
+    reference["oracle"]["boundary"]["spin_continuation"] = Dict(
+        name => [Float64(index), Float64(index + 100)] for
+        (index, name) in enumerate(SelectedMIMICSCN.BOUNDARY_NAMES)
+    )
+    write_mimics_cn_test_reference(reference) do reference_path
+        loaded = SelectedMIMICSCN.workflow_reference(
+            collection;
+            path = reference_path,
+            comparison_policy = mimics_cn_test_policy(),
+        )
+        restart = SelectedMIMICSCN.historical_restart(loaded, [22])
+        @test restart.stage == :spin_continuation
+        @test restart.cell_ids == [22]
+        @test all(
+            restart.values[name] == [Float64(index + 100)] for
+            (index, name) in enumerate(SelectedMIMICSCN.BOUNDARY_NAMES)
+        )
+    end
+    @test_throws ArgumentError SelectedMIMICSCN.historical_restart(
+        (; eligible_ids = [11], indices = (; by_id = Dict(11 => 1))),
+        [11, 22],
+    )
+end
+
 @testset "MIMICS-CN guard residuals use absolute comparison semantics" begin
     for section in ("daily", "annual_total")
         for name in

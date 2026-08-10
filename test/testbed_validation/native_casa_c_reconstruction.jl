@@ -357,6 +357,15 @@ function restore_stoichiometry!(stoichiometry, initial_state)
     return nothing
 end
 
+function restore_stoichiometry!(
+    tracker::CarbonOnlyPlantStoichiometryTracker,
+    initial_state,
+)
+    restore_stoichiometry!(tracker.stoichiometry, initial_state)
+    tracker.active_stage = nothing
+    return nothing
+end
+
 function update_stoichiometry!(stoichiometry, Y)
     leaf_carbon = vec(parent(Y.casa_plant.c_leaf))
     for index in eachindex(leaf_carbon)

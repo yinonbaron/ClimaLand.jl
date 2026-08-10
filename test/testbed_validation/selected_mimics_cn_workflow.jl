@@ -535,6 +535,43 @@ end
 
 state_snapshot(Y) = native_mimics.native_casa().state_snapshot(Y)
 
+function historical_restart(reference, cell_ids)
+    length(cell_ids) == 1 || throw(
+        ArgumentError("historical MIMICS-CN runs require exactly one cell"),
+    )
+    cell_id = only(cell_ids)
+    cell_id in reference.eligible_ids || throw(
+        ArgumentError("cell $cell_id is not eligible for pinned MIMICS-CN"),
+    )
+    position = get(reference.indices.by_id, cell_id, nothing)
+    isnothing(position) && throw(
+        ArgumentError(
+            "cell $cell_id is absent from the pinned MIMICS-CN oracle",
+        ),
+    )
+    boundary = reference.oracle["boundary"]["spin_continuation"]
+    values = Dict(
+        name => [Float64(boundary[name][position])] for name in BOUNDARY_NAMES
+    )
+    return (; stage = :spin_continuation, cell_ids = [cell_id], values)
+end
+
+function load_historical_restart!(state, restart)
+    snapshot = state_snapshot(state)
+    Set(keys(restart.values)) == Set(keys(snapshot)) ||
+        error("MIMICS-CN historical restart has incompatible variables")
+    for (name, values) in restart.values
+        component_name, variable = Symbol.(split(name, '.'))
+        destination = vec(
+            parent(getproperty(getproperty(state, component_name), variable)),
+        )
+        length(destination) == length(values) ||
+            error("MIMICS-CN historical restart has incompatible cell count")
+        destination .= values
+    end
+    return state
+end
+
 function compare_boundary_reference(
     reference,
     stage,
@@ -816,6 +853,7 @@ function run_selected_case(
     eligibility_gaps = Dict{String, Any}[],
     execution_cell_ids = nothing,
     nonfinite_observer = nothing,
+    historical_restart_stage = nothing,
 )
     reference = if compare_references
         isnothing(reference_path) &&
@@ -846,6 +884,28 @@ function run_selected_case(
         filter(gap -> Int(gap["cell_id"]) in requested, eligibility_gaps)
     setup = load_setup(; collection = active_collection)
     boundary_snapshots = Dict{String, Any}()
+    if !isnothing(historical_restart_stage)
+        historical_restart_stage == :spin_continuation || throw(
+            ArgumentError(
+                "MIMICS-CN historical restart must use the " *
+                "spin-continuation boundary",
+            ),
+        )
+        getproperty.(stages, :name) == (:historical,) || throw(
+            ArgumentError(
+                "a historical restart may execute only the historical stage",
+            ),
+        )
+        isnothing(reference) && throw(
+            ArgumentError(
+                "a historical restart requires a pinned MIMICS-CN oracle",
+            ),
+        )
+        restart = historical_restart(reference, eligible_ids)
+        load_historical_restart!(setup.initial_state, restart)
+        boundary_snapshots[String(restart.stage)] =
+            state_snapshot(setup.initial_state)
+    end
     budget = native_mimics.BudgetAccumulator(setup.grid)
     annual_npp = setup.forcing.annual_npp_tracker
     diagnostics = native_mimics.mimics_cn_diagnostics(
@@ -948,6 +1008,9 @@ function run_selected_case(
             compare_historical,
             carbon_budget,
             nitrogen_budget,
+            stage_initialization =
+                isnothing(historical_restart_stage) ?
+                "native_checkpoint_handoff" : "pinned_post_spinup_boundary",
         )
         annotate_report!(
             result.report,
@@ -965,6 +1028,44 @@ function run_selected_case(
             )
         end
     end
+end
+
+function run_historical_case(
+    output_root;
+    collection,
+    cell_id::Integer,
+    concurrency_budget = getfield(
+        parentmodule(@__MODULE__),
+        :TestbedReferenceCellComparisons,
+    ).ConcurrencyBudget(
+        1,
+    ),
+    reference_path,
+    comparison_policy,
+    scope_manifest_path = joinpath(
+        @__DIR__,
+        "validation",
+        "scopes",
+        "representative.toml",
+    ),
+    eligibility_gaps = Dict{String, Any}[],
+)
+    stages = (native_mimics.native_workflow().NativeStage(
+        :historical,
+        114 * 365,
+        1,
+    ),)
+    return run_selected_case(
+        output_root;
+        collection,
+        concurrency_budget,
+        stages,
+        reference_path,
+        comparison_policy,
+        eligibility_gaps,
+        execution_cell_ids = [Int(cell_id)],
+        historical_restart_stage = :spin_continuation,
+    )
 end
 
 end
