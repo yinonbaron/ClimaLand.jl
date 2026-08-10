@@ -16,6 +16,23 @@ sha256_path(path) =
         bytes2hex(SHA.sha256(io))
     end
 
+"""
+    captured_toml(path, label; safe_file = false)
+
+Read, hash, and parse one immutable TOML byte capture.
+
+Called from [`run_extraction_plan`](@ref) so parsing and attestation use the
+same bytes.
+"""
+function captured_toml(path, label; safe_file = false)
+    isfile(path) && (!safe_file || !islink(path)) ||
+        throw(ArgumentError("$label is missing or unsafe"))
+    bytes = read(path)
+    isempty(bytes) && throw(ArgumentError("$label is empty"))
+    sha256 = bytes2hex(SHA.sha256(bytes))
+    return (; table = TOML.parse(String(bytes)), sha256)
+end
+
 valid_sha256(value) =
     value isa AbstractString && occursin(SHA256_PATTERN, value)
 
@@ -402,10 +419,12 @@ function validated_package_record(
     receipt_path,
     validate_existing!,
 )
-    validate_resume_report(
-        validate_existing!(site, archive, receipt_path),
-        site,
-    )
+    if !isnothing(validate_existing!)
+        validate_resume_report(
+            validate_existing!(site, archive, receipt_path),
+            site,
+        )
+    end
     receipt = TOML.parsefile(receipt_path)
     get(receipt, "site", nothing) == site ||
         throw(ArgumentError("final package receipt site differs for $site"))
@@ -710,11 +729,169 @@ function prepare_extraction_resume(
 end
 
 """
-    run_extraction_plan(plan, work_root, archive_root, capture!; repository_root)
+    publish_terminal_inventory!(summary, sites, results, archive_root,
+                                plan_sha256, config_sha256;
+                                producer_repository_commit = nothing,
+                                validate_existing! = nothing)
 
-Run one site at a time. A callback populates only the current site's workspace.
-The capture is packed and checksummed before that workspace is removed and the
-next site starts. Failures are reported without retaining loose files.
+Publish shared terminal package inventory and summary fields.
+
+This mutates `summary` in place. A complete campaign also atomically writes
+`campaign_package_inventory.toml` beneath `archive_root`; an incomplete
+campaign writes no package inventory. Called from [`run_extraction_plan`](@ref)
+for both fresh and resumed campaigns.
+
+# Arguments
+
+- `summary`: mutable terminal summary dictionary updated in place.
+- `sites`: canonical ordered site records for the campaign.
+- `results`: ordered terminal per-site results.
+- `archive_root`: external package directory and inventory destination.
+- `plan_sha256`: SHA-256 of the executed plan.
+- `config_sha256`: SHA-256 of the bound campaign configuration.
+
+# Keyword Arguments
+
+- `producer_repository_commit`: optional verified producer Git commit copied
+  into both terminal authorities.
+- `validate_existing!`: optional callback used to revalidate every completed
+  package before publication.
+
+# Returns
+
+A named tuple with `completed`, the structured `packages` inventory, and
+`inventory_sha256`. The returned `packages` are the same ordered records
+written to the inventory and inserted into `summary`.
+
+# Examples
+
+```julia
+terminal = publish_terminal_inventory!(
+    summary,
+    sites,
+    results,
+    "/scratch/campaign-archives",
+    plan_sha256,
+    config_sha256;
+    producer_repository_commit = repository_commit,
+)
+```
+
+See also [`run_extraction_plan`](@ref), which is the production caller, and
+[`validated_package_inventory`](@ref), which constructs the package records.
+"""
+function publish_terminal_inventory!(
+    summary,
+    sites,
+    results,
+    archive_root,
+    plan_sha256,
+    config_sha256;
+    producer_repository_commit = nothing,
+    validate_existing! = nothing,
+)
+    packed_count = count(result -> result.status == "packed", results)
+    failed_count = length(results) - packed_count
+    completed =
+        length(results) == length(sites) &&
+        failed_count == 0 &&
+        all(result -> result.status == "packed", results)
+    packages =
+        completed ?
+        validated_package_inventory(sites, archive_root, validate_existing!) :
+        Dict{String, Any}[]
+    inventory_path = joinpath(archive_root, "campaign_package_inventory.toml")
+    inventory_sha256 = if completed
+        inventory = Dict(
+            "schema_version" => 1,
+            "status" => "complete",
+            "full_coverage" => true,
+            "site_count" => length(sites),
+            "plan_sha256" => plan_sha256,
+            "campaign_config_sha256" => config_sha256,
+            "package" => packages,
+        )
+        if !isnothing(producer_repository_commit)
+            inventory["producer_repository_commit"] = producer_repository_commit
+        end
+        write_toml_atomic(inventory_path, inventory)
+        sha256_path(inventory_path)
+    else
+        ""
+    end
+    summary["status"] = completed ? "complete" : "failed"
+    summary["full_coverage"] = completed
+    summary["plan_sha256"] = plan_sha256
+    summary["campaign_config_sha256"] = config_sha256
+    summary["package_count"] = length(packages)
+    summary["package"] = packages
+    summary["package_inventory_path"] = completed ? abspath(inventory_path) : ""
+    summary["package_inventory_sha256"] = inventory_sha256
+    if !isnothing(producer_repository_commit)
+        summary["producer_repository_commit"] = producer_repository_commit
+    end
+    return (; completed, packages, inventory_sha256)
+end
+
+"""
+    run_extraction_plan(plan_path, work_root, archive_root, capture!;
+                        repository_root, stop_on_failure = false,
+                        resume = nothing, config_path = nothing,
+                        expected_config_sha256 = nothing,
+                        producer_repository_commit = nothing,
+                        validate_site_receipt = validate_capture_receipt,
+                        project_site_receipt = stage_b_capture_receipt_fields)
+
+Run a sequential extraction plan and publish packed, checksummed site evidence.
+
+`capture!` is called as `capture!(site, workspace, required_fields)` and must
+populate only `workspace`. Fresh real-acceptance runs require `config_path`.
+When supplied, `expected_config_sha256` requires the configuration bytes to
+match the caller's capture. Terminal evidence is written only after the plan
+and configuration are rehashed. Each site workspace is removed after its
+archive or failure receipt is written.
+
+# Arguments
+- `plan_path`: TOML extraction plan to execute.
+- `work_root`: External directory for the current site workspace.
+- `archive_root`: External directory for immutable site packages and receipts.
+- `capture!`: Callback that produces one site's capture evidence.
+
+# Keyword Arguments
+- `repository_root`: Git repository that `work_root` and `archive_root` must be
+  outside.
+- `stop_on_failure`: Stop after the first failed site. Defaults to `false`.
+- `resume`: Prepared resume contract from [`prepare_extraction_resume`](@ref).
+  Defaults to `nothing` for a fresh run.
+- `config_path`: Fresh campaign configuration bound into terminal evidence.
+  Defaults to `nothing`.
+- `expected_config_sha256`: Optional SHA-256 captured by the caller from the
+  configuration bytes it parsed. Defaults to `nothing`.
+- `producer_repository_commit`: Optional caller-verified 40-character Git
+  commit to bind into fresh terminal evidence. Defaults to `nothing`.
+- `validate_site_receipt`: Receipt validator called before each site is packed.
+  Defaults to `validate_capture_receipt`.
+- `project_site_receipt`: Projector for campaign-specific receipt fields.
+  Defaults to `stage_b_capture_receipt_fields`.
+
+# Returns
+A named tuple containing `site_count`, `packed_count`, `failed_count`, `site`,
+and `summary_path`.
+
+# Examples
+```julia
+report = run_extraction_plan(
+    "extraction_plan.toml",
+    "/scratch/campaign-work",
+    "/scratch/campaign-archives",
+    capture!;
+    repository_root = pwd(),
+    config_path = "campaign-config.toml",
+)
+```
+
+See also [`build_extraction_plan`](@ref) and
+[`prepare_extraction_resume`](@ref).
 """
 function run_extraction_plan(
     plan_path,
@@ -724,14 +901,76 @@ function run_extraction_plan(
     repository_root,
     stop_on_failure = false,
     resume = nothing,
+    config_path = nothing,
+    expected_config_sha256 = nothing,
+    producer_repository_commit = nothing,
     validate_site_receipt = validate_capture_receipt,
     project_site_receipt = stage_b_capture_receipt_fields,
 )
-    plan = TOML.parsefile(plan_path)
+    captured_plan =
+        captured_toml(plan_path, "extraction plan"; safe_file = true)
+    plan = captured_plan.table
     get(plan, "schema_version", nothing) == 1 ||
         throw(ArgumentError("unsupported extraction plan"))
     get(plan, "execution_order", nothing) == "sequential" ||
         throw(ArgumentError("extraction plan is not sequential"))
+    fresh_control = if isnothing(resume)
+        if isnothing(config_path)
+            get(plan, "real_acceptance", false) && throw(
+                ArgumentError(
+                    "fresh real acceptance requires a campaign config binding",
+                ),
+            )
+            nothing
+        else
+            captured_config = captured_toml(
+                config_path,
+                "fresh campaign config";
+                safe_file = true,
+            )
+            if !isnothing(expected_config_sha256)
+                valid_sha256(expected_config_sha256) || throw(
+                    ArgumentError("expected campaign config hash is invalid"),
+                )
+                captured_config.sha256 == expected_config_sha256 || throw(
+                    ArgumentError(
+                        "fresh campaign config differs from caller capture",
+                    ),
+                )
+            end
+            config = captured_config.table
+            configured_plan = get(config, "plan_path", nothing)
+            configured_plan isa AbstractString && isfile(configured_plan) ||
+                throw(ArgumentError("fresh campaign config lacks its plan"))
+            realpath(configured_plan) == realpath(plan_path) ||
+                throw(ArgumentError("fresh campaign config plan differs"))
+            if !isnothing(producer_repository_commit)
+                valid_commit =
+                    producer_repository_commit isa AbstractString &&
+                    occursin(r"^[0-9a-f]{40}$", producer_repository_commit)
+                valid_commit ||
+                    throw(ArgumentError("producer commit is invalid"))
+                get(config, "repository_commit", nothing) ==
+                producer_repository_commit || throw(
+                    ArgumentError("fresh campaign config commit differs"),
+                )
+            end
+            (;
+                plan_path = abspath(plan_path),
+                config_path = abspath(config_path),
+                plan_sha256 = captured_plan.sha256,
+                config_sha256 = captured_config.sha256,
+                producer_repository_commit,
+            )
+        end
+    else
+        isnothing(config_path) &&
+            isnothing(expected_config_sha256) &&
+            isnothing(producer_repository_commit) || throw(
+            ArgumentError("resume campaign controls are already bound"),
+        )
+        nothing
+    end
     work_root = require_external_root(work_root, repository_root, "work root")
     archive_root =
         require_external_root(archive_root, repository_root, "archive root")
@@ -942,46 +1181,49 @@ function run_extraction_plan(
             ) for result in results
         ],
     )
-    if !isnothing(resume)
-        completed =
-            length(results) == length(sites) &&
-            failed_count == 0 &&
-            all(result -> result.status == "packed", results)
-        packages = if completed
-            validated_package_inventory(
-                sites,
-                archive_root,
-                resume.validate_existing!,
+    if !isnothing(fresh_control)
+        sha256_path(fresh_control.plan_path) == fresh_control.plan_sha256 ||
+            throw(
+                ArgumentError("fresh extraction plan changed during campaign"),
             )
-        else
-            Dict{String, Any}[]
-        end
-        inventory_path =
-            joinpath(archive_root, "campaign_package_inventory.toml")
-        inventory_sha256 = if completed
-            inventory = Dict(
-                "schema_version" => 1,
-                "status" => "complete",
-                "full_coverage" => true,
-                "site_count" => length(sites),
-                "plan_sha256" => resume.plan_sha256,
-                "campaign_config_sha256" => resume.config_sha256,
-                "package" => packages,
+        sha256_path(fresh_control.config_path) == fresh_control.config_sha256 ||
+            throw(
+                ArgumentError("fresh campaign config changed during campaign"),
             )
-            write_toml_atomic(inventory_path, inventory)
-            sha256_path(inventory_path)
-        else
-            ""
-        end
-        summary["status"] = completed ? "complete" : "failed"
-        summary["full_coverage"] = completed
-        summary["plan_sha256"] = resume.plan_sha256
-        summary["campaign_config_sha256"] = resume.config_sha256
-        summary["package_count"] = length(packages)
-        summary["package"] = packages
-        summary["package_inventory_path"] =
-            completed ? abspath(inventory_path) : ""
-        summary["package_inventory_sha256"] = inventory_sha256
+        terminal = publish_terminal_inventory!(
+            summary,
+            sites,
+            results,
+            archive_root,
+            fresh_control.plan_sha256,
+            fresh_control.config_sha256;
+            producer_repository_commit = fresh_control.producer_repository_commit,
+        )
+        summary["real_acceptance"] =
+            get(plan, "real_acceptance", false) && terminal.completed
+        summary["attempt_count"] = 1
+        summary["attempt"] = [
+            Dict(
+                "status" => terminal.completed ? "complete" : "failed",
+                "full_coverage" => terminal.completed,
+                "start_site" => first(sites)["name"],
+                "completed_site_count" => packed_count,
+                "plan_sha256" => fresh_control.plan_sha256,
+                "campaign_config_sha256" => fresh_control.config_sha256,
+                "package_count" => length(terminal.packages),
+                "package_inventory_sha256" => terminal.inventory_sha256,
+            ),
+        ]
+    elseif !isnothing(resume)
+        terminal = publish_terminal_inventory!(
+            summary,
+            sites,
+            results,
+            archive_root,
+            resume.plan_sha256,
+            resume.config_sha256;
+            validate_existing! = resume.validate_existing!,
+        )
         summary["attempt_count"] = 2
         summary["attempt"] = [
             merge(
@@ -992,17 +1234,17 @@ function run_extraction_plan(
                 ),
             ),
             Dict(
-                "status" => completed ? "complete" : "failed",
-                "full_coverage" => completed,
+                "status" => terminal.completed ? "complete" : "failed",
+                "full_coverage" => terminal.completed,
                 "start_site" => sites[resume.next_index]["name"],
                 "completed_site_count" => packed_count,
                 "plan_sha256" => resume.plan_sha256,
                 "campaign_config_sha256" => resume.config_sha256,
-                "package_count" => length(packages),
-                "package_inventory_sha256" => inventory_sha256,
+                "package_count" => length(terminal.packages),
+                "package_inventory_sha256" => terminal.inventory_sha256,
             ),
         ]
-        completed || (summary["real_acceptance"] = false)
+        terminal.completed || (summary["real_acceptance"] = false)
     end
     write_toml_atomic(summary_path, summary)
     return (;

@@ -22,6 +22,71 @@ end
 
 stage_c_campaign_sha(path) = bytes2hex(open(SHA.sha256, path))
 
+"""
+    stage_c_capture_config(path)
+
+Read, hash, and parse the Stage C campaign configuration from one byte capture.
+
+Called from [`stage_c_campaign_main`](@ref).
+"""
+function stage_c_capture_config(path)
+    isfile(path) && !islink(path) ||
+        throw(ArgumentError("Stage C campaign configuration is unsafe"))
+    bytes = read(path)
+    isempty(bytes) &&
+        throw(ArgumentError("Stage C campaign configuration is empty"))
+    sha256 = bytes2hex(SHA.sha256(bytes))
+    return (; table = TOML.parse(String(bytes)), sha256)
+end
+
+"""
+    stage_c_git_output(repository_root, arguments...)
+
+Return stripped output from a Git command built from explicit arguments.
+
+Called from [`stage_c_verify_producer_checkout`](@ref).
+"""
+function stage_c_git_output(repository_root, arguments...)
+    command = Cmd(["git", "-C", String(repository_root), String.(arguments)...])
+    try
+        return chomp(read(command, String))
+    catch error
+        error isa ProcessFailedException || rethrow()
+        throw(ArgumentError("Stage C producer Git inspection failed"))
+    end
+end
+
+"""
+    stage_c_verify_producer_checkout(config)
+
+Verify that the configured producer commit is the exact clean checkout HEAD.
+
+Untracked files are included in the cleanliness check. Called from
+[`stage_c_campaign_main`](@ref) before any site capture begins.
+"""
+function stage_c_verify_producer_checkout(config)
+    repository_root = stage_c_required_string(config, "repository_root")
+    isdir(repository_root) && !islink(repository_root) ||
+        throw(ArgumentError("Stage C repository root is unsafe"))
+    actual_root =
+        stage_c_git_output(repository_root, "rev-parse", "--show-toplevel")
+    realpath(actual_root) == realpath(repository_root) ||
+        throw(ArgumentError("Stage C repository root differs from checkout"))
+    actual_commit = stage_c_git_output(repository_root, "rev-parse", "HEAD")
+    configured_commit = stage_c_required_string(config, "repository_commit")
+    configured_commit == actual_commit ||
+        throw(ArgumentError("Stage C producer commit differs from checkout"))
+    status = stage_c_git_output(
+        repository_root,
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=all",
+    )
+    isempty(status) ||
+        throw(ArgumentError("Stage C producer checkout is not clean"))
+    return actual_commit
+end
+
 function stage_c_required_string(config, key)
     value = get(config, key, nothing)
     value isa AbstractString && !isempty(value) ||
@@ -125,13 +190,15 @@ function stage_c_campaign_main(args)
     length(args) == 1 ||
         error("usage: run_real_campaign.jl CAMPAIGN_CONFIGURATION.toml")
     config_path = only(args)
-    config = TOML.parsefile(config_path)
+    captured_config = stage_c_capture_config(config_path)
+    config = captured_config.table
     get(config, "schema_version", nothing) == 1 ||
         throw(ArgumentError("unsupported Stage C campaign configuration"))
     get(config, "contract_version", nothing) == "stage_c_v1" ||
         throw(ArgumentError("campaign is not Stage C v1"))
     get(config, "stop_on_failure", nothing) === true ||
         throw(ArgumentError("Stage C campaign must stop on first failure"))
+    producer_repository_commit = stage_c_verify_producer_checkout(config)
     result = Main.ClassicAllSitesExtraction.run_extraction_plan(
         stage_c_required_string(config, "plan_path"),
         stage_c_required_string(config, "work_root"),
@@ -144,6 +211,9 @@ function stage_c_campaign_main(args)
         );
         repository_root = stage_c_required_string(config, "repository_root"),
         stop_on_failure = true,
+        config_path,
+        expected_config_sha256 = captured_config.sha256,
+        producer_repository_commit,
         validate_site_receipt = Main.ClassicStageCRealSiteCapture.validate_stage_c_capture_receipt,
         project_site_receipt = Main.ClassicStageCRealSiteCapture.project_stage_c_capture_receipt,
     )
