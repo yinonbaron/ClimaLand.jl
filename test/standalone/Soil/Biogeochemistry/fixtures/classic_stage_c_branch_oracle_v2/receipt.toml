@@ -1,0 +1,84 @@
+schema_version = 2
+status = "proposal_complete"
+promotion_status = "not_committed"
+oracle_kind = "source_backed_fortran_branch_microdriver"
+synthetic_inputs = true
+invented_outputs = false
+source_commit = "7dd82c9a48a7c8beb6455a229888c90ba20d8eff"
+driver_sha256 = "08223af5a94c319717ade448a457b87a99c086aec09a1d0791329bd871c89241"
+executable_sha256 = "5106e33e469add2a85032b709fa6d3e2e7b2a6cc2ec14ece6c90fdb39dbe0a37"
+audit_manifest_sha256 = "648c6dd5910ac17e6ccddeb9f03e21008780333ab3a3a9b0922f9eb32d2d9b41"
+validator_sha256 = "c4f5b096d1b7d4e7f83076e84a80d31a227bc4e9ace3e2dbf1caacbc9c198ad0"
+validation_sha256 = "cf8277dbe94661193c3ad0b5043242af34c9ca7a44d424fd02b6b200b1e1acd6"
+parser_status = "pass"
+deterministic_rerun_exact = true
+records_per_case = 4781
+lines_per_case = 4792
+audit_field_count = 20
+audit_inventory_complete = true
+real_format = "ES26.17E3 decimal plus IEEE-754 binary64 Z16.16"
+
+[compiler]
+identity = "GNU Fortran (GCC) 12.2.0"
+executable_sha256 = "2aeda92c72cc93b5f72e99d27cef97a792f5f2b68b0eff332677e1634e2a661c"
+flags = "-O3 -g -fdefault-real-8 -ffree-line-length-none -fbacktrace -ffpe-trap=invalid,zero,overflow -fbounds-check -I objectFiles"
+
+[objects]
+classicParams = "ea2b8dd71fac81bafe50ab2576951224a7aa9e38725b831c0c9ac25d8bce9b98"
+peatlandsMod = "2e76a12cc5f1d7d82851e7629e919b077b163755d5f26fd6efa57de07d936b0b"
+mossMod = "346557dbafbd37c6e4db4caaec4a1ce60a7e1c88b656949a8465c76ce1e250b0"
+heterotrophicRespirationMod = "59daee09ad6b4acddaab9d168a550db62116acdc3bc0d27b789688430dc11ccf"
+soilCProcesses = "716b76a00170523a2728aa1cf3c929ac510c23f114389d3767ca78442b434b32"
+
+[sources]
+classicParams = "ec1a507d402a3dd2def95c1906b9cf5b320058094425729c38615d7e334f7f4b"
+peatlandsMod = "0bac7bc055c2a803f1be44f6077932eb2fbc08bb3604dda8da579dfb3187c59b"
+mossMod = "4a66f6a90c93f31d83c1bf80d3d4b95e678177a8634b8c148fcd9cea8486b729"
+heterotrophicRespirationMod = "f161c80c735e0d71bf3b0385e074f970be194012acf7a881c2e30d725ec28a7c"
+soilCProcesses = "ceadc563381c5b72d7f748332db35541188d2bd7563a9aa31ec64636cf11f147"
+ctemDriver = "6ef1fa32466d7e73e3b59b4686d14bda52bc3af30b6f92bdc022f45677d66feb"
+
+[cases.dynamic_bog_sphagnum]
+ipeatland = 1
+imoss = 1
+use_static_peat_depth = false
+output_sha256 = "807e4970eae49eb51b4d7282631640981a8566c8dc8e3eb0c850db1a6ba870e5"
+pre_peat_soil_carbon_decimal = "1.94931316946268822E+002"
+pre_peat_soil_carbon_hex64 = "40685DCD59324DED"
+post_pool_peat_soil_carbon_decimal = "1.94931211558044510E+002"
+post_pool_peat_soil_carbon_hex64 = "40685DCC7C2E6EAB"
+static_reset_correction_decimal = "0.00000000000000000E+000"
+static_reset_correction_hex64 = "0000000000000000"
+final_peat_depth_decimal = "4.44297644295576166E+000"
+final_peat_depth_hex64 = "4011C59B9DDD92D9"
+final_soil_depth_decimal = "4.44297644295576166E+000"
+final_soil_depth_hex64 = "4011C59B9DDD92D9"
+final_layer15_thickness_decimal = "2.04297644295576175E+000"
+final_layer15_thickness_hex64 = "400058040887F27F"
+dynamic_identity = "peatdep=peatDepth(post_pool_peatSoilC); peatDayEnd(delzw,peatdep,soildpth,zbot)"
+
+[cases.fen_sphagnum]
+ipeatland = 2
+imoss = 1
+use_static_peat_depth = true
+output_sha256 = "b5278b30ccee3ef7c83209a8c7bd889ffbdca549ade43261b14c8ffe98fd370b"
+peat_soil_respiration_decimal = "1.97697416301325618E-001"
+peat_soil_respiration_hex64 = "3FC94E2620C24A3F"
+
+[cases.feather_upland]
+ipeatland = 0
+imoss = 2
+output_sha256 = "d17744138f576d6b782bf75d41757011ae11a941f49b5437818604c9608a3f9c"
+layer1_socres_moss_decimal = "3.69049409153709377E-003"
+layer1_socres_moss_hex64 = "3F6E3B86EDBC46F2"
+unconverted_socres_update_identity = "after = before + (humstepmoss - socres_moss)"
+
+[cases.no_moss_mineral]
+ipeatland = 0
+imoss = 0
+nppmosstep = 0.0
+output_sha256 = "f86e02cccf8dda5a6f209e579459c1fdb0687d14f5ce75d43b81bd90903fb256"
+specialized_fluxes_exactly_zero = true
+max_soil_turbation_decimal = "-9.98855320495373178E-005"
+max_soil_turbation_hex64 = "BF1A2F345FBD8000"
+max_soil_turbation_index = [1, 13, 1]

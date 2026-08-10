@@ -1,0 +1,160 @@
+schema_version = 1
+status = "complete_inventory"
+description = "Every meaningful audit record emitted by classic_stage_c_branch_oracle_v2"
+
+[[fields]]
+source = "respiration.ltresveg"
+julia = "audit.shared.ltresveg"
+shape = [1, 14, 20]
+count = 280
+units = "umol_CO2_m-2_s-1"
+
+[[fields]]
+source = "respiration.scresveg"
+julia = "audit.shared.scresveg"
+shape = [1, 14, 20]
+count = 280
+units = "umol_CO2_m-2_s-1"
+
+[[fields]]
+source = "respiration.litresmoss"
+julia = "audit.moss_litter_respiration"
+shape = [1, 20]
+count = 20
+units = "umol_CO2_m-2_s-1"
+
+[[fields]]
+source = "respiration.socres_peat"
+julia = "audit.peat_soil_respiration"
+shape = [1]
+count = 1
+units = "umol_CO2_m-2_s-1"
+
+[[fields]]
+source = "respiration.socres_moss"
+julia = "audit.upland_moss_soil_respiration"
+shape = [1, 20]
+count = 20
+units = "umol_CO2_m-2_s-1"
+
+[[fields]]
+source = "respiration.resoxic"
+julia = "audit.oxic_peat_respiration"
+shape = [1]
+count = 1
+units = "umol_CO2_m-2_s-1"
+
+[[fields]]
+source = "respiration.resanoxic"
+julia = "audit.anoxic_peat_respiration"
+shape = [1]
+count = 1
+units = "umol_CO2_m-2_s-1"
+
+[[fields]]
+source = "pool_flux.humtrsvg"
+julia = "audit.shared.humtrsvg"
+shape = [1, 14, 20]
+count = 280
+units = "umol_CO2_m-2_s-1"
+
+[[fields]]
+source = "pool_flux.litrfallmoss"
+julia = "audit.moss_litterfall"
+shape = [1]
+count = 1
+units = "kg_C_m-2_step-1"
+
+[[fields]]
+source = "pool_flux.ltrestepmoss"
+julia = "audit.moss_litter_respired_step"
+shape = [1, 20]
+count = 20
+units = "kg_C_m-2_step-1"
+
+[[fields]]
+source = "pool_flux.humstepmoss"
+julia = "audit.moss_humified_step"
+shape = [1, 20]
+count = 20
+units = "kg_C_m-2_step-1"
+
+[[fields]]
+source = "pool_flux.socrestep"
+julia = "audit.total_soil_respired_step"
+shape = [1]
+count = 1
+units = "kg_C_m-2_step-1"
+
+[[fields]]
+source = "pool_flux.hetrsveg"
+julia = "audit.shared.hetrsveg"
+shape = [1, 13]
+count = 13
+units = "umol_CO2_m-2_s-1"
+note = "Source excludes the LUC product category."
+
+[[fields]]
+source = "pool_flux.litres"
+julia = "audit.shared.litres"
+shape = [1]
+count = 1
+units = "umol_CO2_m-2_s-1"
+
+[[fields]]
+source = "pool_flux.socres"
+julia = "audit.shared.socres"
+shape = [1]
+count = 1
+units = "umol_CO2_m-2_s-1"
+
+[[fields]]
+source = "pool_flux.hetrores"
+julia = "audit.shared.hetrores"
+shape = [1]
+count = 1
+units = "umol_CO2_m-2_s-1"
+
+[[fields]]
+source = "pool_flux.soilresp"
+julia = "audit.shared.soilresp"
+shape = [1]
+count = 1
+units = "kg_C_m-2_step-1"
+
+[[fields]]
+source = "pool_flux.humiftrs"
+julia = "audit.shared.humiftrs"
+shape = [1]
+count = 1
+units = "umol_CO2_m-2_s-1"
+
+[[fields]]
+source = "turbation_delta.litrmass"
+julia = "audit.shared.turbation_litter_delta"
+shape = [1, 14, 20]
+count = 280
+units = "kg_C_m-2_step-1"
+
+[[fields]]
+source = "turbation_delta.soilcmas"
+julia = "audit.shared.turbation_soil_delta"
+shape = [1, 14, 20]
+count = 280
+units = "kg_C_m-2_step-1"
+
+[case_expectations.dynamic_bog_sphagnum]
+active_fields = ["respiration.ltresveg", "respiration.scresveg", "respiration.litresmoss", "respiration.socres_peat", "respiration.resoxic", "respiration.resanoxic", "pool_flux.humtrsvg", "pool_flux.litrfallmoss", "pool_flux.ltrestepmoss", "pool_flux.humstepmoss", "pool_flux.socrestep", "pool_flux.hetrsveg", "pool_flux.litres", "pool_flux.socres", "pool_flux.hetrores", "pool_flux.soilresp", "pool_flux.humiftrs"]
+zero_fields = ["respiration.socres_moss", "turbation_delta.litrmass", "turbation_delta.soilcmas"]
+
+[case_expectations.fen_sphagnum]
+active_fields = ["respiration.ltresveg", "respiration.scresveg", "respiration.litresmoss", "respiration.socres_peat", "respiration.resoxic", "respiration.resanoxic", "pool_flux.humtrsvg", "pool_flux.litrfallmoss", "pool_flux.ltrestepmoss", "pool_flux.humstepmoss", "pool_flux.socrestep", "pool_flux.hetrsveg", "pool_flux.litres", "pool_flux.socres", "pool_flux.hetrores", "pool_flux.soilresp", "pool_flux.humiftrs"]
+zero_fields = ["respiration.socres_moss", "turbation_delta.litrmass", "turbation_delta.soilcmas"]
+
+[case_expectations.feather_upland]
+active_fields = ["respiration.ltresveg", "respiration.scresveg", "respiration.litresmoss", "respiration.socres_moss", "pool_flux.humtrsvg", "pool_flux.litrfallmoss", "pool_flux.ltrestepmoss", "pool_flux.humstepmoss", "pool_flux.socrestep", "pool_flux.hetrsveg", "pool_flux.litres", "pool_flux.socres", "pool_flux.hetrores", "pool_flux.soilresp", "pool_flux.humiftrs", "turbation_delta.litrmass", "turbation_delta.soilcmas"]
+zero_fields = ["respiration.socres_peat", "respiration.resoxic", "respiration.resanoxic"]
+
+[case_expectations.no_moss_mineral]
+active_fields = ["respiration.ltresveg", "respiration.scresveg", "pool_flux.humtrsvg", "pool_flux.socrestep", "pool_flux.hetrsveg", "pool_flux.litres", "pool_flux.socres", "pool_flux.hetrores", "pool_flux.soilresp", "pool_flux.humiftrs", "turbation_delta.litrmass", "turbation_delta.soilcmas"]
+zero_fields = ["respiration.litresmoss", "respiration.socres_peat", "respiration.socres_moss", "respiration.resoxic", "respiration.resanoxic", "pool_flux.litrfallmoss", "pool_flux.ltrestepmoss", "pool_flux.humstepmoss"]

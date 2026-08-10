@@ -1,0 +1,10 @@
+case.no_moss_mineral.records=4781
+case.no_moss_mineral.sha256=f86e02cccf8dda5a6f209e579459c1fdb0687d14f5ce75d43b81bd90903fb256
+case.fen_sphagnum.records=4781
+case.fen_sphagnum.sha256=b5278b30ccee3ef7c83209a8c7bd889ffbdca549ade43261b14c8ffe98fd370b
+case.dynamic_bog_sphagnum.records=4781
+case.dynamic_bog_sphagnum.sha256=807e4970eae49eb51b4d7282631640981a8566c8dc8e3eb0c850db1a6ba870e5
+case.feather_upland.records=4781
+case.feather_upland.sha256=d17744138f576d6b782bf75d41757011ae11a941f49b5437818604c9608a3f9c
+audit_field_count=20
+status=pass

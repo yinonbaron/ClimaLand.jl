@@ -12,9 +12,18 @@ export CLASSICAudit,
     CLASSICParameters,
     CLASSICPhases,
     CLASSICSoilModel,
+    CLASSICStageCSoilModel,
     ConstantForcingProvider,
     PrescribedDailyForcingProvider,
     CLASSICState,
+    CLASSICPeatGeometryState,
+    CLASSICPeatMossCarbonState,
+    CLASSICStageCAudit,
+    CLASSICStageCForcing,
+    CLASSICStageCParameters,
+    CLASSICStageCPhases,
+    CLASSICStageCState,
+    CLASSICStageCTransition,
     CLASSICTransition,
     N_CATEGORIES,
     N_PARAMETER_PFTS,
@@ -23,11 +32,14 @@ export CLASSICAudit,
     REAL_TRANSITION_EVIDENCE_STATUS,
     StageBTransfer,
     advance_stage_b,
+    advance_stage_c,
+    advance_stage_c!,
     advance!,
     classic_domain,
     forcing_at,
     real_transition_is_accepted,
     set_prognostic_state!,
+    stage_c_state_from_prognostic,
     state_from_prognostic
 
 """
@@ -101,6 +113,162 @@ struct CLASSICState{FT <: AbstractFloat}
         _check_pool_shape(litrmass, "litrmass")
         _check_pool_shape(soilcmas, "soilcmas")
         return new{FT}(litrmass, soilcmas)
+    end
+end
+
+function _check_stage_c_shape(field, label, expected)
+    size(field) == expected || throw(
+        ArgumentError("$label has shape $(size(field)); expected $expected"),
+    )
+    return nothing
+end
+
+"""
+    CLASSICPeatMossCarbonState{FT}
+
+Store the peat-and-moss carbon pools carried by a C-scope transition for one
+source-native CLASSIC tile. `FT` is the `Float32` or `Float64` precision shared
+by every pool.
+
+# Fields
+- `moss_biomass`: Living moss carbon (`Cmossmas`) by tile [kg C m⁻²].
+- `moss_litter`: Moss litter carbon (`litrmsmoss`) by tile and soil layer
+  [kg C m⁻²].
+- `peat_soil_carbon`: Peat soil carbon (`peatSoilC`) by tile [kg C m⁻²].
+- `upland_moss_soil_carbon`: Moss-derived upland soil carbon
+  (`upMossSoilC`) by tile and soil layer [kg C m⁻²].
+
+# Examples
+```julia
+using ClimaLand.Soil.Biogeochemistry.CLASSIC
+layers = (1, N_SOIL_LAYERS)
+carbon = CLASSICPeatMossCarbonState(
+    zeros(Float64, 1),
+    zeros(Float64, layers),
+    zeros(Float64, 1),
+    zeros(Float64, layers),
+)
+```
+"""
+struct CLASSICPeatMossCarbonState{FT <: AbstractFloat}
+    moss_biomass::Vector{FT}
+    moss_litter::Matrix{FT}
+    peat_soil_carbon::Vector{FT}
+    upland_moss_soil_carbon::Matrix{FT}
+    function CLASSICPeatMossCarbonState(
+        moss_biomass::Vector{FT},
+        moss_litter::Matrix{FT},
+        peat_soil_carbon::Vector{FT},
+        upland_moss_soil_carbon::Matrix{FT},
+    ) where {FT <: AbstractFloat}
+        _check_stage_c_shape(moss_biomass, "moss_biomass", (1,))
+        _check_stage_c_shape(moss_litter, "moss_litter", (1, N_SOIL_LAYERS))
+        _check_stage_c_shape(peat_soil_carbon, "peat_soil_carbon", (1,))
+        _check_stage_c_shape(
+            upland_moss_soil_carbon,
+            "upland_moss_soil_carbon",
+            (1, N_SOIL_LAYERS),
+        )
+        return new{FT}(
+            moss_biomass,
+            moss_litter,
+            peat_soil_carbon,
+            upland_moss_soil_carbon,
+        )
+    end
+end
+
+"""
+    CLASSICPeatGeometryState{FT}
+
+Store the peat geometry that persists between C-scope daily transitions for
+one source-native CLASSIC tile. `FT` is the `Float32` or `Float64` precision
+shared by every geometry array.
+
+# Fields
+- `peat_depth`: Peat depth (`peatdep`) by tile [m].
+- `permeable_layer_thickness`: Permeable soil-layer thickness (`delzw`) by
+  tile and soil layer [m].
+- `soil_depth`: Soil-column depth (`soildpth`) by tile [m].
+
+# Examples
+```julia
+using ClimaLand.Soil.Biogeochemistry.CLASSIC
+geometry = CLASSICPeatGeometryState(
+    zeros(Float64, 1),
+    zeros(Float64, 1, N_SOIL_LAYERS),
+    zeros(Float64, 1),
+)
+```
+"""
+struct CLASSICPeatGeometryState{FT <: AbstractFloat}
+    peat_depth::Vector{FT}
+    permeable_layer_thickness::Matrix{FT}
+    soil_depth::Vector{FT}
+    function CLASSICPeatGeometryState(
+        peat_depth::Vector{FT},
+        permeable_layer_thickness::Matrix{FT},
+        soil_depth::Vector{FT},
+    ) where {FT <: AbstractFloat}
+        _check_stage_c_shape(peat_depth, "peat_depth", (1,))
+        _check_stage_c_shape(
+            permeable_layer_thickness,
+            "permeable_layer_thickness",
+            (1, N_SOIL_LAYERS),
+        )
+        _check_stage_c_shape(soil_depth, "soil_depth", (1,))
+        return new{FT}(peat_depth, permeable_layer_thickness, soil_depth)
+    end
+end
+
+"""
+    CLASSICStageCState{FT}
+
+Compose the complete recurrent C-scope state from the shared Stage B-shaped
+pools, the peat-and-moss carbon pools, and the mutable peat geometry. `FT` is
+the `Float32` or `Float64` precision shared by every component.
+
+# Fields
+- `shared_pools`: Inherited PFT litter and soil-organic-carbon pools, including
+  pools advanced with peat-specific rates on peat tiles [kg C m⁻²].
+- `peat_moss`: Peat-and-moss carbon pools [kg C m⁻²].
+- `geometry`: Authoritative recurrent peat and soil-column geometry carried to
+  the next day; its `permeable_layer_thickness` supplies Stage C `delzw` even
+  when `stage_b.delzw` differs [m].
+
+# Examples
+```julia
+using ClimaLand.Soil.Biogeochemistry.CLASSIC
+mineral_shape = (1, N_CATEGORIES, N_SOIL_LAYERS)
+layer_shape = (1, N_SOIL_LAYERS)
+shared_pools = CLASSICState(
+    zeros(Float64, mineral_shape),
+    zeros(Float64, mineral_shape),
+)
+peat_moss = CLASSICPeatMossCarbonState(
+    zeros(Float64, 1),
+    zeros(Float64, layer_shape),
+    zeros(Float64, 1),
+    zeros(Float64, layer_shape),
+)
+geometry = CLASSICPeatGeometryState(
+    zeros(Float64, 1),
+    zeros(Float64, layer_shape),
+    zeros(Float64, 1),
+)
+state = CLASSICStageCState(shared_pools, peat_moss, geometry)
+```
+"""
+struct CLASSICStageCState{FT <: AbstractFloat}
+    shared_pools::CLASSICState{FT}
+    peat_moss::CLASSICPeatMossCarbonState{FT}
+    geometry::CLASSICPeatGeometryState{FT}
+    function CLASSICStageCState(
+        shared_pools::CLASSICState{FT},
+        peat_moss::CLASSICPeatMossCarbonState{FT},
+        geometry::CLASSICPeatGeometryState{FT},
+    ) where {FT <: AbstractFloat}
+        return new{FT}(shared_pools, peat_moss, geometry)
     end
 end
 
@@ -226,6 +394,119 @@ Base.@kwdef struct CLASSICParameters{FT <: AbstractFloat}
 end
 
 """
+    CLASSICStageCParameters{FT}
+
+Compose Stage B parameters with source-native peat and moss carbon parameters
+and applicability switches. `FT` is the `Float32` or `Float64` precision shared
+by the Stage B parameters, coefficients, and scalar temperature threshold.
+
+# Fields
+- `stage_b`: Shared Stage B soil-carbon parameters. Its `zbot` and `zbotw` are
+  read-only coordinates in Stage C; recurrent `delzw` comes from
+  `CLASSICStageCState.geometry`.
+- `peat_base_soil_rate`: Peat soil-carbon base rates (`bsratesc_peat`) for the
+  15 source parameter categories [kg C kgC⁻¹ yr⁻¹].
+- `moss_litter_rate`: Moss litter base rates (`bsratelt_moss`) for the two moss
+  types [kg C kgC⁻¹ yr⁻¹].
+- `moss_soil_rate`: Moss soil-carbon base rates (`bsratesc_moss`) for the two
+  moss types [kg C kgC⁻¹ yr⁻¹].
+- `moss_humification`: Moss litter-to-soil humification fractions
+  (`humicfacmoss`) for the two moss types [-].
+- `moss_mortality`: Moss mortality rates (`rmortmoss`) for the two moss types
+  [kg C kgC⁻¹ yr⁻¹].
+- `minimum_decomposition_temperature`: Minimum decomposition temperature
+  (`dctmin`) [K].
+- `static_peat_depth`: Binary static-peat-depth switch (`useStaticPeatDep`) [-].
+- `peatland_type`: Source peatland code (`ipeatland`) by tile [-].
+- `moss_type`: Source moss code (`imoss`) by tile [-].
+
+# Examples
+```julia
+using ClimaLand.Soil.Biogeochemistry.CLASSIC
+function add_stage_c_parameters(stage_b::CLASSICParameters{FT}) where {FT}
+    return CLASSICStageCParameters(
+        stage_b,
+        zeros(FT, 15),
+        zeros(FT, 2),
+        zeros(FT, 2),
+        zeros(FT, 2),
+        zeros(FT, 2),
+        FT(269),
+        Int32(1),
+        Int32[1],
+        Int32[1],
+    )
+end
+```
+"""
+struct CLASSICStageCParameters{FT <: AbstractFloat}
+    stage_b::CLASSICParameters{FT}
+    peat_base_soil_rate::Vector{FT}
+    moss_litter_rate::Vector{FT}
+    moss_soil_rate::Vector{FT}
+    moss_humification::Vector{FT}
+    moss_mortality::Vector{FT}
+    minimum_decomposition_temperature::FT
+    static_peat_depth::Int32
+    peatland_type::Vector{Int32}
+    moss_type::Vector{Int32}
+    function CLASSICStageCParameters(
+        stage_b::CLASSICParameters{FT},
+        peat_base_soil_rate::Vector{FT},
+        moss_litter_rate::Vector{FT},
+        moss_soil_rate::Vector{FT},
+        moss_humification::Vector{FT},
+        moss_mortality::Vector{FT},
+        minimum_decomposition_temperature::FT,
+        static_peat_depth::Int32,
+        peatland_type::Vector{Int32},
+        moss_type::Vector{Int32},
+    ) where {FT <: AbstractFloat}
+        _check_stage_c_shape(
+            peat_base_soil_rate,
+            "peat_base_soil_rate",
+            (N_PARAMETER_PFTS,),
+        )
+        for (field, label) in (
+            (moss_litter_rate, "moss_litter_rate"),
+            (moss_soil_rate, "moss_soil_rate"),
+            (moss_humification, "moss_humification"),
+            (moss_mortality, "moss_mortality"),
+        )
+            _check_stage_c_shape(field, label, (2,))
+        end
+        _check_stage_c_shape(peatland_type, "peatland_type", (1,))
+        _check_stage_c_shape(moss_type, "moss_type", (1,))
+        static_peat_depth in (Int32(0), Int32(1)) || throw(
+            ArgumentError("static_peat_depth must be the binary switch 0 or 1"),
+        )
+        configuration = (only(peatland_type), only(moss_type))
+        configuration in (
+            (Int32(0), Int32(0)),
+            (Int32(0), Int32(2)),
+            (Int32(1), Int32(1)),
+            (Int32(2), Int32(1)),
+        ) || throw(
+            ArgumentError(
+                "unsupported Stage C peatland/moss configuration $configuration",
+            ),
+        )
+        return new{FT}(
+            stage_b,
+            peat_base_soil_rate,
+            moss_litter_rate,
+            moss_soil_rate,
+            moss_humification,
+            moss_mortality,
+            minimum_decomposition_temperature,
+            static_peat_depth,
+            peatland_type,
+            moss_type,
+        )
+    end
+end
+
+"""
     CLASSICForcing{FT}
     CLASSICForcing(; kwargs...)
 
@@ -272,6 +553,53 @@ Base.@kwdef struct CLASSICForcing{FT <: AbstractFloat}
     turnover::StageBTransfer{FT}
     mortality::StageBTransfer{FT}
     disturbance::StageBTransfer{FT}
+end
+
+"""
+    CLASSICStageCForcing{FT}
+
+Compose one day of Stage B forcing with the external inputs to the peat and
+moss carbon pathways. `FT` is the `Float32` or `Float64` precision shared by
+the Stage B forcing and the two floating-point driver arrays.
+
+# Fields
+- `stage_b`: Shared Stage B daily forcing.
+- `water_table`: Water-table position (`wtable`) by tile; negative values are
+  flooded and positive values are below the surface [m].
+- `moss_npp`: Living-moss production (`nppmosstep`) by tile
+  [kg C m⁻² step⁻¹].
+- `leap_year`: Binary source leap-year switch (`leapnow`) [-].
+
+# Examples
+```julia
+using ClimaLand.Soil.Biogeochemistry.CLASSIC
+function add_stage_c_forcing(stage_b::CLASSICForcing{FT}) where {FT}
+    return CLASSICStageCForcing(
+        stage_b,
+        zeros(FT, 1),
+        zeros(FT, 1),
+        Int32(0),
+    )
+end
+```
+"""
+struct CLASSICStageCForcing{FT <: AbstractFloat}
+    stage_b::CLASSICForcing{FT}
+    water_table::Vector{FT}
+    moss_npp::Vector{FT}
+    leap_year::Int32
+    function CLASSICStageCForcing(
+        stage_b::CLASSICForcing{FT},
+        water_table::Vector{FT},
+        moss_npp::Vector{FT},
+        leap_year::Int32,
+    ) where {FT <: AbstractFloat}
+        _check_stage_c_shape(water_table, "water_table", (1,))
+        _check_stage_c_shape(moss_npp, "moss_npp", (1,))
+        leap_year in (Int32(0), Int32(1)) ||
+            throw(ArgumentError("leap_year must be the binary switch 0 or 1"))
+        return new{FT}(stage_b, water_table, moss_npp, leap_year)
+    end
 end
 
 """
@@ -385,6 +713,194 @@ struct CLASSICTransition{FT <: AbstractFloat}
     phases::CLASSICPhases{FT}
 end
 
+"""
+    CLASSICStageCAudit{FT}
+
+Compose the shared Stage B diagnostics with the specialized peat-and-moss
+carbon diagnostics for one C-scope transition. `FT` is the `Float32` or
+`Float64` precision shared by every diagnostic.
+
+# Fields
+- `shared`: Shared Stage B flux and conservation diagnostics.
+- `moss_litter_respiration`: Moss litter respiration (`litresmoss`) by tile and
+  soil layer [μmol CO₂ m⁻² s⁻¹].
+- `peat_soil_respiration`: Peat soil respiration (`socres_peat`) by tile
+  [μmol CO₂ m⁻² s⁻¹].
+- `upland_moss_soil_respiration`: Moss-derived upland soil respiration
+  (`socres_moss`) by tile and soil layer [μmol CO₂ m⁻² s⁻¹].
+- `oxic_peat_respiration`: Oxic peat respiration (`resoxic`) by tile
+  [μmol CO₂ m⁻² s⁻¹].
+- `anoxic_peat_respiration`: Anoxic peat respiration (`resanoxic`) by tile
+  [μmol CO₂ m⁻² s⁻¹].
+- `moss_litterfall`: Moss litter fall (`litrfallmoss`) by tile
+  [kg C m⁻² step⁻¹].
+- `moss_litter_respired_step`: Moss litter respiration (`ltrestepmoss`) by tile
+  and soil layer [kg C m⁻² step⁻¹].
+- `moss_humified_step`: Moss humification (`humstepmoss`) by tile and soil
+  layer [kg C m⁻² step⁻¹].
+- `total_soil_respired_step`: Total tile soil-carbon respiration (`socrestep`)
+  including vascular, moss, and peat contributions [kg C m⁻² step⁻¹].
+
+# Examples
+```julia
+using ClimaLand.Soil.Biogeochemistry.CLASSIC
+function add_stage_c_audit(shared::CLASSICAudit{FT}) where {FT}
+    layer = zeros(FT, 1, N_SOIL_LAYERS)
+    tile = zeros(FT, 1)
+    return CLASSICStageCAudit(
+        shared, layer, tile, layer, tile, tile, tile, layer, layer, tile,
+    )
+end
+```
+"""
+struct CLASSICStageCAudit{FT <: AbstractFloat}
+    shared::CLASSICAudit{FT}
+    moss_litter_respiration::Matrix{FT}
+    peat_soil_respiration::Vector{FT}
+    upland_moss_soil_respiration::Matrix{FT}
+    oxic_peat_respiration::Vector{FT}
+    anoxic_peat_respiration::Vector{FT}
+    moss_litterfall::Vector{FT}
+    moss_litter_respired_step::Matrix{FT}
+    moss_humified_step::Matrix{FT}
+    total_soil_respired_step::Vector{FT}
+    function CLASSICStageCAudit(
+        shared::CLASSICAudit{FT},
+        moss_litter_respiration::Matrix{FT},
+        peat_soil_respiration::Vector{FT},
+        upland_moss_soil_respiration::Matrix{FT},
+        oxic_peat_respiration::Vector{FT},
+        anoxic_peat_respiration::Vector{FT},
+        moss_litterfall::Vector{FT},
+        moss_litter_respired_step::Matrix{FT},
+        moss_humified_step::Matrix{FT},
+        total_soil_respired_step::Vector{FT},
+    ) where {FT <: AbstractFloat}
+        for (field, label) in (
+            (moss_litter_respiration, "moss_litter_respiration"),
+            (upland_moss_soil_respiration, "upland_moss_soil_respiration"),
+            (moss_litter_respired_step, "moss_litter_respired_step"),
+            (moss_humified_step, "moss_humified_step"),
+        )
+            _check_stage_c_shape(field, label, (1, N_SOIL_LAYERS))
+        end
+        for (field, label) in (
+            (peat_soil_respiration, "peat_soil_respiration"),
+            (oxic_peat_respiration, "oxic_peat_respiration"),
+            (anoxic_peat_respiration, "anoxic_peat_respiration"),
+            (moss_litterfall, "moss_litterfall"),
+            (total_soil_respired_step, "total_soil_respired_step"),
+        )
+            _check_stage_c_shape(field, label, (1,))
+        end
+        return new{FT}(
+            shared,
+            moss_litter_respiration,
+            peat_soil_respiration,
+            upland_moss_soil_respiration,
+            oxic_peat_respiration,
+            anoxic_peat_respiration,
+            moss_litterfall,
+            moss_litter_respired_step,
+            moss_humified_step,
+            total_soil_respired_step,
+        )
+    end
+end
+
+"""
+    CLASSICStageCPhases{FT}
+
+Compose the shared Stage B checkpoints with the specialized C-scope
+checkpoints required to audit source call order. `FT` is the `Float32` or
+`Float64` precision shared by every checkpoint.
+
+# Fields
+- `shared`: Shared Stage B process checkpoints.
+- `after_pool_update`: Peat-and-moss carbon after `updatePoolsHetResp`.
+- `after_moss_update_biomass`: Living moss carbon after `updateMossC`
+  [kg C m⁻²].
+- `final_geometry`: Recurrent peat geometry after `peatDayEnd` [m].
+- `static_peat_reset_correction`: Peat-carbon correction applied by the static
+  peat-depth reset [kg C m⁻²].
+
+# Examples
+```julia
+using ClimaLand.Soil.Biogeochemistry.CLASSIC
+function add_stage_c_phases(
+    shared::CLASSICPhases{FT},
+    carbon::CLASSICPeatMossCarbonState{FT},
+    geometry::CLASSICPeatGeometryState{FT},
+) where {FT}
+    return CLASSICStageCPhases(
+        shared, carbon, zeros(FT, 1), geometry, zeros(FT, 1),
+    )
+end
+```
+"""
+struct CLASSICStageCPhases{FT <: AbstractFloat}
+    shared::CLASSICPhases{FT}
+    after_pool_update::CLASSICPeatMossCarbonState{FT}
+    after_moss_update_biomass::Vector{FT}
+    final_geometry::CLASSICPeatGeometryState{FT}
+    static_peat_reset_correction::Vector{FT}
+    function CLASSICStageCPhases(
+        shared::CLASSICPhases{FT},
+        after_pool_update::CLASSICPeatMossCarbonState{FT},
+        after_moss_update_biomass::Vector{FT},
+        final_geometry::CLASSICPeatGeometryState{FT},
+        static_peat_reset_correction::Vector{FT},
+    ) where {FT <: AbstractFloat}
+        _check_stage_c_shape(
+            after_moss_update_biomass,
+            "after_moss_update_biomass",
+            (1,),
+        )
+        _check_stage_c_shape(
+            static_peat_reset_correction,
+            "static_peat_reset_correction",
+            (1,),
+        )
+        return new{FT}(
+            shared,
+            after_pool_update,
+            after_moss_update_biomass,
+            final_geometry,
+            static_peat_reset_correction,
+        )
+    end
+end
+
+"""
+    CLASSICStageCTransition{FT}
+
+Return the complete recurrent state, audit diagnostics, and checkpoints from
+one C-scope day. `FT` is the `Float32` or `Float64` precision shared by all
+transition components.
+
+# Fields
+- `state`: Complete recurrent C-scope state after the transition.
+- `audit`: Shared and specialized transition diagnostics.
+- `phases`: Shared and specialized process checkpoints.
+
+# Examples
+```julia
+using ClimaLand.Soil.Biogeochemistry.CLASSIC
+function stage_c_transition(
+    state::CLASSICStageCState{FT},
+    audit::CLASSICStageCAudit{FT},
+    phases::CLASSICStageCPhases{FT},
+) where {FT}
+    return CLASSICStageCTransition(state, audit, phases)
+end
+```
+"""
+struct CLASSICStageCTransition{FT <: AbstractFloat}
+    state::CLASSICStageCState{FT}
+    audit::CLASSICStageCAudit{FT}
+    phases::CLASSICStageCPhases{FT}
+end
+
 struct CLASSICMixingCache{FT <: AbstractFloat}
     depth::Vector{FT}
     litter_intermediate::Vector{FT}
@@ -451,16 +967,121 @@ function _classic_cache(::Type{FT}) where {FT <: AbstractFloat}
     return CLASSICCache(_empty_state(FT), transition, mixing)
 end
 
+"""
+    CLASSICStageCCache{FT}
+
+Own mutable storage for repeated Stage C daily transitions. `FT` is the
+state, audit, checkpoint, and mixing precision.
+
+# Fields
+- `input_state`: Source-order recurrent state loaded from prognostic fields.
+- `transition`: State, audit, and phase outputs overwritten daily.
+- `mixing`: Reusable tridiagonal turbation workspace.
+
+# Returns
+A cache created internally and owned by
+[`CLASSICStageCSoilModel`](@ref).
+"""
+struct CLASSICStageCCache{FT <: AbstractFloat}
+    input_state::CLASSICStageCState{FT}
+    transition::CLASSICStageCTransition{FT}
+    mixing::CLASSICMixingCache{FT}
+end
+
+function _empty_stage_c_carbon(::Type{FT}) where {FT <: AbstractFloat}
+    return CLASSICPeatMossCarbonState(
+        zeros(FT, 1),
+        zeros(FT, 1, N_SOIL_LAYERS),
+        zeros(FT, 1),
+        zeros(FT, 1, N_SOIL_LAYERS),
+    )
+end
+
+function _empty_stage_c_geometry(::Type{FT}) where {FT <: AbstractFloat}
+    return CLASSICPeatGeometryState(
+        zeros(FT, 1),
+        zeros(FT, 1, N_SOIL_LAYERS),
+        zeros(FT, 1),
+    )
+end
+
+function _empty_stage_c_state(::Type{FT}) where {FT <: AbstractFloat}
+    return CLASSICStageCState(
+        _empty_state(FT),
+        _empty_stage_c_carbon(FT),
+        _empty_stage_c_geometry(FT),
+    )
+end
+
+function _empty_stage_c_transition(::Type{FT}) where {FT <: AbstractFloat}
+    shared_phases =
+        CLASSICPhases(_empty_state(FT), _empty_state(FT), _empty_state(FT))
+    audit = CLASSICStageCAudit(
+        _empty_audit(FT),
+        zeros(FT, 1, N_SOIL_LAYERS),
+        zeros(FT, 1),
+        zeros(FT, 1, N_SOIL_LAYERS),
+        zeros(FT, 1),
+        zeros(FT, 1),
+        zeros(FT, 1),
+        zeros(FT, 1, N_SOIL_LAYERS),
+        zeros(FT, 1, N_SOIL_LAYERS),
+        zeros(FT, 1),
+    )
+    phases = CLASSICStageCPhases(
+        shared_phases,
+        _empty_stage_c_carbon(FT),
+        zeros(FT, 1),
+        _empty_stage_c_geometry(FT),
+        zeros(FT, 1),
+    )
+    return CLASSICStageCTransition(_empty_stage_c_state(FT), audit, phases)
+end
+
+function _stage_c_cache(::Type{FT}) where {FT <: AbstractFloat}
+    shared = _classic_cache(FT)
+    return CLASSICStageCCache(
+        _empty_stage_c_state(FT),
+        _empty_stage_c_transition(FT),
+        shared.mixing,
+    )
+end
+
+function _copy_stage_c_carbon!(destination, source)
+    copyto!(destination.moss_biomass, source.moss_biomass)
+    copyto!(destination.moss_litter, source.moss_litter)
+    copyto!(destination.peat_soil_carbon, source.peat_soil_carbon)
+    copyto!(destination.upland_moss_soil_carbon, source.upland_moss_soil_carbon)
+    return nothing
+end
+
+function _copy_stage_c_geometry!(destination, source)
+    copyto!(destination.peat_depth, source.peat_depth)
+    copyto!(
+        destination.permeable_layer_thickness,
+        source.permeable_layer_thickness,
+    )
+    copyto!(destination.soil_depth, source.soil_depth)
+    return nothing
+end
+
+function _copy_stage_c_state!(destination, source)
+    _copy_state!(destination.shared_pools, source.shared_pools)
+    _copy_stage_c_carbon!(destination.peat_moss, source.peat_moss)
+    _copy_stage_c_geometry!(destination.geometry, source.geometry)
+    return nothing
+end
+
 
 """
     ConstantForcingProvider{F}
     ConstantForcingProvider(forcing)
 
 Return the same typed forcing at every daily transition.
-`F` is the concrete `CLASSICForcing` type retained by the provider.
+`F` is the concrete Stage B or Stage C forcing type retained by the provider.
 
 # Fields
-- `forcing`: The `CLASSICForcing` returned by [`forcing_at`](@ref).
+- `forcing`: The typed forcing returned by [`forcing_at`](@ref).
 
 # Examples
 ```julia
@@ -493,7 +1114,7 @@ Return the typed CLASSIC forcing selected for the transition ending at `time`.
 - `time`: End time of the requested transition [simulation time].
 
 # Returns
-The selected `CLASSICForcing`.
+The selected `CLASSICForcing` or `CLASSICStageCForcing`.
 
 # Examples
 ```julia
@@ -523,7 +1144,8 @@ Store strictly increasing transition end times and their typed forcing values.
 
 # Fields
 - `times`: Strictly increasing daily transition end times [simulation time].
-- `forcings`: `CLASSICForcing` values corresponding one-to-one with `times`.
+- `forcings`: Homogeneous `CLASSICForcing` or `CLASSICStageCForcing` values
+  corresponding one-to-one with `times`.
 
 # Examples
 ```julia
@@ -556,13 +1178,20 @@ struct PrescribedDailyForcingProvider{T <: Tuple, F <: Tuple}
             throw(ArgumentError("forcing provider cannot be empty"))
         all(index -> times[index] > times[index - 1], 2:length(times)) ||
             throw(ArgumentError("forcing times must be strictly increasing"))
-        all(forcing -> forcing isa CLASSICForcing, forcings) ||
-            throw(ArgumentError("forcing values must be CLASSICForcing"))
+        all(
+            forcing -> forcing isa Union{CLASSICForcing, CLASSICStageCForcing},
+            forcings,
+        ) || throw(ArgumentError("forcing values must be CLASSIC forcing"))
+        forcing_type = typeof(first(forcings))
+        all(forcing -> typeof(forcing) === forcing_type, forcings) ||
+            throw(ArgumentError("forcing values must have one concrete type"))
         return new{T, F}(times, forcings)
     end
 end
 
 function forcing_at(provider::PrescribedDailyForcingProvider, time)
+    time > provider.times[end] &&
+        throw(ArgumentError("CLASSIC forcing provider is exhausted"))
     index = findlast(value -> value <= time, provider.times)
     isnothing(index) &&
         throw(ArgumentError("no CLASSIC forcing at requested time"))
@@ -702,6 +1331,122 @@ Land.auxiliary_types(::CLASSICSoilModel) = ()
 Land.auxiliary_domain_names(::CLASSICSoilModel) = ()
 
 """
+    CLASSICStageCSoilModel{FT, P, D, DR, C}
+    CLASSICStageCSoilModel(parameters; drivers, domain, callback_period)
+
+Construct the standalone daily CLASSIC C-scope model. `FT` is the model
+precision and the remaining parameters retain concrete parameter, domain,
+forcing-provider, and cache types.
+
+# Arguments
+- `parameters`: Shared and peat-and-moss Stage C parameters.
+
+# Keyword Arguments
+- `drivers`: Homogeneously typed Stage C forcing provider.
+- `domain = classic_domain(parameters.stage_b)`: Source-native layer domain.
+- `callback_period = 86400`: Daily transition interval [s].
+
+# Fields
+- `parameters`: Validated Stage C parameters.
+- `domain`: ClimaLand column domain.
+- `drivers`: Typed Stage C forcing provider.
+- `callback_period`: Discrete transition interval [simulation time].
+- `cache`: Reusable Stage C transition and turbation storage.
+
+# Examples
+```julia
+using ClimaLand.Soil.Biogeochemistry.CLASSIC
+provider = ConstantForcingProvider(forcing)
+model = CLASSICStageCSoilModel(parameters; drivers = provider)
+```
+
+See also [`advance_stage_c!`](@ref) and [`advance!`](@ref).
+"""
+struct CLASSICStageCSoilModel{FT <: AbstractFloat, P, D, DR, C} <:
+       SoilBiogeochemistry.AbstractSoilBiogeochemistryModel{FT}
+    parameters::P
+    domain::D
+    drivers::DR
+    callback_period::FT
+    cache::C
+end
+
+function _stage_c_provider_forcing(provider::ConstantForcingProvider)
+    return provider.forcing
+end
+
+function _stage_c_provider_forcing(provider::PrescribedDailyForcingProvider)
+    return first(provider.forcings)
+end
+
+function CLASSICStageCSoilModel(
+    parameters::CLASSICStageCParameters{FT};
+    drivers,
+    domain = classic_domain(parameters.stage_b),
+    callback_period = FT(24 * 60 * 60),
+) where {FT}
+    _validate_parameters(parameters.stage_b)
+    forcing = _stage_c_provider_forcing(drivers)
+    forcing isa CLASSICStageCForcing{FT} || throw(
+        ArgumentError("Stage C drivers must provide matching Stage C forcing"),
+    )
+    callback_period > 0 ||
+        throw(ArgumentError("callback period must be positive"))
+    cache = _stage_c_cache(FT)
+    return CLASSICStageCSoilModel{
+        FT,
+        typeof(parameters),
+        typeof(domain),
+        typeof(drivers),
+        typeof(cache),
+    }(
+        parameters,
+        domain,
+        drivers,
+        FT(callback_period),
+        cache,
+    )
+end
+
+Land.name(::CLASSICStageCSoilModel) = :classic_stage_c_soil
+Land.prognostic_vars(::CLASSICStageCSoilModel) = (
+    :litrmass,
+    :soilcmas,
+    :moss_litter,
+    :upland_moss_soil_carbon,
+    :permeable_layer_thickness,
+    :moss_biomass,
+    :peat_soil_carbon,
+    :peat_depth,
+    :soil_depth,
+)
+Land.prognostic_types(::CLASSICStageCSoilModel{FT}) where {FT} = (
+    StaticArrays.SVector{N_CATEGORIES, FT},
+    StaticArrays.SVector{N_CATEGORIES, FT},
+    FT,
+    FT,
+    FT,
+    FT,
+    FT,
+    FT,
+    FT,
+)
+Land.prognostic_domain_names(::CLASSICStageCSoilModel) = (
+    :subsurface,
+    :subsurface,
+    :subsurface,
+    :subsurface,
+    :subsurface,
+    :surface,
+    :surface,
+    :surface,
+    :surface,
+)
+Land.auxiliary_vars(::CLASSICStageCSoilModel) = ()
+Land.auxiliary_types(::CLASSICStageCSoilModel) = ()
+Land.auxiliary_domain_names(::CLASSICStageCSoilModel) = ()
+
+"""
     real_transition_is_accepted()
 
 Return whether the SHA-bound real v5 transition evidence is accepted.
@@ -785,6 +1530,103 @@ function set_prognostic_state!(Y, state::CLASSICState)
         public_litter[public_index] = state.litrmass[1, category, layer]
         public_soil[public_index] = state.soilcmas[1, category, layer]
     end
+    return nothing
+end
+
+"""
+    stage_c_state_from_prognostic(Y)
+
+Copy a `classic_stage_c_soil` ClimaCore state into source-order Stage C
+recurrent arrays.
+
+# Arguments
+- `Y`: Initialized Stage C model prognostic state.
+
+# Returns
+A newly allocated [`CLASSICStageCState`](@ref).
+
+# Examples
+```julia
+using ClimaLand.Soil.Biogeochemistry.CLASSIC
+Y, _, _ = ClimaLand.initialize(model)
+state = stage_c_state_from_prognostic(Y)
+```
+"""
+function stage_c_state_from_prognostic(Y)
+    component = getproperty(Y, :classic_stage_c_soil)
+    FT = eltype(component.moss_biomass)
+    state = _empty_stage_c_state(FT)
+    _stage_c_state_from_prognostic!(state, Y)
+    return state
+end
+
+function _stage_c_state_from_prognostic!(state, Y)
+    component = getproperty(Y, :classic_stage_c_soil)
+    public_litter = parent(component.litrmass)
+    public_soil = parent(component.soilcmas)
+    public_moss_litter = parent(component.moss_litter)
+    public_upland_moss = parent(component.upland_moss_soil_carbon)
+    public_delzw = parent(component.permeable_layer_thickness)
+    for layer in 1:N_SOIL_LAYERS
+        public_layer = N_SOIL_LAYERS + 1 - layer
+        for category in 1:N_CATEGORIES
+            public_index = category + (public_layer - 1) * N_CATEGORIES
+            state.shared_pools.litrmass[1, category, layer] =
+                public_litter[public_index]
+            state.shared_pools.soilcmas[1, category, layer] =
+                public_soil[public_index]
+        end
+        state.peat_moss.moss_litter[1, layer] = public_moss_litter[public_layer]
+        state.peat_moss.upland_moss_soil_carbon[1, layer] =
+            public_upland_moss[public_layer]
+        state.geometry.permeable_layer_thickness[1, layer] =
+            public_delzw[public_layer]
+    end
+    state.peat_moss.moss_biomass[1] = parent(component.moss_biomass)[1]
+    state.peat_moss.peat_soil_carbon[1] = parent(component.peat_soil_carbon)[1]
+    state.geometry.peat_depth[1] = parent(component.peat_depth)[1]
+    state.geometry.soil_depth[1] = parent(component.soil_depth)[1]
+    return nothing
+end
+
+"""
+    set_prognostic_state!(Y, state::CLASSICStageCState)
+
+Write a source-order Stage C recurrent state into ClimaCore prognostic fields.
+
+# Arguments
+- `Y`: Initialized Stage C model state mutated in place.
+- `state`: Shared, peat-and-moss, and recurrent geometry state.
+
+# Returns
+`nothing`.
+"""
+function set_prognostic_state!(Y, state::CLASSICStageCState)
+    component = getproperty(Y, :classic_stage_c_soil)
+    public_litter = parent(component.litrmass)
+    public_soil = parent(component.soilcmas)
+    public_moss_litter = parent(component.moss_litter)
+    public_upland_moss = parent(component.upland_moss_soil_carbon)
+    public_delzw = parent(component.permeable_layer_thickness)
+    for layer in 1:N_SOIL_LAYERS
+        public_layer = N_SOIL_LAYERS + 1 - layer
+        for category in 1:N_CATEGORIES
+            public_index = category + (public_layer - 1) * N_CATEGORIES
+            public_litter[public_index] =
+                state.shared_pools.litrmass[1, category, layer]
+            public_soil[public_index] =
+                state.shared_pools.soilcmas[1, category, layer]
+        end
+        public_moss_litter[public_layer] = state.peat_moss.moss_litter[1, layer]
+        public_upland_moss[public_layer] =
+            state.peat_moss.upland_moss_soil_carbon[1, layer]
+        public_delzw[public_layer] =
+            state.geometry.permeable_layer_thickness[1, layer]
+    end
+    parent(component.moss_biomass)[1] = state.peat_moss.moss_biomass[1]
+    parent(component.peat_soil_carbon)[1] = state.peat_moss.peat_soil_carbon[1]
+    parent(component.peat_depth)[1] = state.geometry.peat_depth[1]
+    parent(component.soil_depth)[1] = state.geometry.soil_depth[1]
     return nothing
 end
 
@@ -994,6 +1836,68 @@ function _respiration(state, parameters, forcing)
 end
 
 """
+    _update_shared_pool_category!(
+        audit, state, parameters, ltresveg, scresveg, category, cover,
+    )
+
+Advance one shared litter-and-soil category through respiration, humification,
+spin-up, and nonnegative clamping. The function mutates `state` and the pool,
+humification, and clamp arrays in `audit`, preserving source layer order.
+
+# Arguments
+- `audit`: Shared transition diagnostics mutated in place.
+- `state`: Shared carbon pools mutated in place [kg C m⁻²].
+- `parameters`: Shared CLASSIC parameters.
+- `ltresveg`, `scresveg`: Positive respiration rates [μmol CO₂ m⁻² s⁻¹].
+- `category`: Source-native PFT-plus-bare category index.
+- `cover`: Fractional tile cover used for the humification aggregate [-].
+
+# Returns
+`nothing`.
+"""
+function _update_shared_pool_category!(
+    audit,
+    state,
+    parameters,
+    ltresveg,
+    scresveg,
+    category,
+    cover,
+)
+    FT = eltype(state.litrmass)
+    humic_factor =
+        category <= N_PFTS ? parameters.humicfac[parameters.sort[category]] :
+        parameters.humicfac_bg
+    for layer in 1:N_SOIL_LAYERS
+        litter_step =
+            ltresveg[1, category, layer] * parameters.deltat /
+            parameters.rate_to_step
+        soil_step =
+            scresveg[1, category, layer] * parameters.deltat /
+            parameters.rate_to_step
+        humification = humic_factor * litter_step
+        raw_litter =
+            state.litrmass[1, category, layer] -
+            litter_step * (one(FT) + humic_factor)
+        raw_soil =
+            state.soilcmas[1, category, layer] +
+            FT(parameters.spinfast) * (humification - soil_step)
+        state.litrmass[1, category, layer] =
+            raw_litter < parameters.zero ? zero(FT) : raw_litter
+        state.soilcmas[1, category, layer] =
+            raw_soil < parameters.zero ? zero(FT) : raw_soil
+        audit.litter_clamp_correction[1, category, layer] =
+            max(zero(FT), -raw_litter)
+        audit.soil_clamp_correction[1, category, layer] =
+            max(zero(FT), -raw_soil)
+        audit.humtrsvg[1, category, layer] =
+            humification * parameters.rate_to_step / parameters.deltat
+        audit.humiftrs[1] += cover * audit.humtrsvg[1, category, layer]
+    end
+    return nothing
+end
+
+"""
     _update_pools_cached!(audit, state, parameters, forcing, ltresveg, scresveg)
 
 Apply respiration, humification, spin-up, and nonnegative clamping in place.
@@ -1066,34 +1970,15 @@ function _update_pools_cached!(
             socres[1] += cover * scresveg[1, category, layer]
         end
         soilresp[1] += cover * (hetrsveg[1, category] + root_respiration)
-        humic_factor =
-            category <= N_PFTS ?
-            parameters.humicfac[parameters.sort[category]] :
-            parameters.humicfac_bg
-        for layer in 1:N_SOIL_LAYERS
-            litter_step =
-                ltresveg[1, category, layer] * parameters.deltat /
-                parameters.rate_to_step
-            soil_step =
-                scresveg[1, category, layer] * parameters.deltat /
-                parameters.rate_to_step
-            humification = humic_factor * litter_step
-            raw_litter =
-                state.litrmass[1, category, layer] -
-                litter_step * (one(FT) + humic_factor)
-            raw_soil =
-                state.soilcmas[1, category, layer] +
-                FT(parameters.spinfast) * (humification - soil_step)
-            state.litrmass[1, category, layer] =
-                raw_litter < parameters.zero ? zero(FT) : raw_litter
-            state.soilcmas[1, category, layer] =
-                raw_soil < parameters.zero ? zero(FT) : raw_soil
-            litter_clamp[1, category, layer] = max(zero(FT), -raw_litter)
-            soil_clamp[1, category, layer] = max(zero(FT), -raw_soil)
-            humtrsvg[1, category, layer] =
-                humification * parameters.rate_to_step / parameters.deltat
-            humiftrs[1] += cover * humtrsvg[1, category, layer]
-        end
+        _update_shared_pool_category!(
+            audit,
+            state,
+            parameters,
+            ltresveg,
+            scresveg,
+            category,
+            cover,
+        )
     end
     hetrores[1] = litres[1] + socres[1]
     soilresp .*= parameters.deltat / parameters.rate_to_step
@@ -1429,6 +2314,665 @@ function advance_stage_b(
     return advance_stage_b!(_classic_cache(FT), state, parameters, forcing)
 end
 
+function _stage_c_moisture_scalars(parameters, forcing, layer, peatland)
+    stage_b = parameters.stage_b
+    FT = eltype(stage_b.zbot)
+    isand = stage_b.isand[1, layer]
+    if isand == -3 || isand == -4
+        return FT(0.2), FT(0.2)
+    end
+    thpor = stage_b.thpor[1, layer]
+    thice = forcing.stage_b.thice[1, layer]
+    thliq = forcing.stage_b.thliq[1, layer]
+    tbar = forcing.stage_b.tbar[1, layer]
+    psi = if peatland
+        if (
+            (thliq + thice + FT(0.01) < thpor && tbar < FT(273.16)) ||
+            thice > thpor
+        )
+            FT(0.001)
+        else
+            stage_b.psisat[1, layer] *
+            (thliq / (thpor - thice))^(-stage_b.bi[1, layer])
+        end
+    elseif thice < thpor
+        stage_b.psisat[1, layer] * (thliq / (thpor - thice))^(-stage_b.bi[1, layer])
+    else
+        FT(10000)
+    end
+    psisat = stage_b.psisat[1, layer]
+    litter, soil = if psi >= FT(10000)
+        (FT(0.2), FT(0.2))
+    elseif psi > FT(6)
+        scalar =
+            one(FT) -
+            FT(0.8) * (
+                (log10(psi) - log10(FT(6))) / (log10(FT(10000)) - log10(FT(6)))
+            )
+        (scalar, scalar)
+    elseif psi >= FT(4)
+        (one(FT), one(FT))
+    elseif psi > psisat
+        soil_scalar =
+            one(FT) -
+            FT(0.5) *
+            ((log10(FT(4)) - log10(psi)) / (log10(FT(4)) - log10(psisat)))
+        litter_scalar = if peatland
+            one(FT) -
+            FT(0.99) * (
+                (log10(FT(4)) - log10(psi)) / (log10(FT(4)) - log10(psisat))
+            )
+        else
+            layer == 1 ? one(FT) : soil_scalar
+        end
+        (litter_scalar, soil_scalar)
+    else
+        soil_scalar = FT(0.5)
+        litter_scalar =
+            peatland ? FT(0.01) : layer == 1 ? one(FT) : soil_scalar
+        (litter_scalar, soil_scalar)
+    end
+    return clamp(litter, FT(0.2), one(FT)), clamp(soil, FT(0.2), one(FT))
+end
+
+function _stage_c_environment(parameters, forcing, layer, peatland)
+    stage_b = parameters.stage_b
+    FT = eltype(stage_b.zbot)
+    litter_moisture, soil_moisture =
+        _stage_c_moisture_scalars(parameters, forcing, layer, peatland)
+    temperature_c = forcing.stage_b.tbar[1, layer] - stage_b.tfrez
+    q10 =
+        stage_b.tanhq10[1] +
+        stage_b.tanhq10[2] *
+        tanh(stage_b.tanhq10[3] * (stage_b.tanhq10[4] - temperature_c))
+    temperature_factor = q10^(FT(0.1) * (temperature_c - FT(15)))
+    temperature_c <= stage_b.tcrit && (temperature_factor *= stage_b.frozered)
+    depth_factor =
+        stage_b.turbation_on ?
+        exp(-stage_b.zbotw[1, layer] / stage_b.r_depthredu) : one(FT)
+    return litter_moisture, soil_moisture, temperature_factor, depth_factor
+end
+
+_peat_storage(depth::FT) where {FT} =
+    (FT(4056.6) * depth^2 + FT(72067) * depth) * FT(0.487) / FT(1000)
+
+function _peat_depth(carbon::FT) where {FT}
+    return (
+        -FT(72067) + sqrt(
+            FT(72067)^2 - FT(4) * FT(4056.6) * (-carbon * FT(1000) / FT(0.487)),
+        )
+    ) / (FT(2) * FT(4056.6))
+end
+
+function _peat_respiration(state, parameters, forcing)
+    FT = eltype(state.shared_pools.litrmass)
+    peatland_type = only(parameters.peatland_type)
+    peatland_type == 0 && return zero(FT), zero(FT), zero(FT)
+    stage_b = parameters.stage_b
+    delzw = state.geometry.permeable_layer_thickness
+    water_table = only(forcing.water_table)
+    peat_depth = only(state.geometry.peat_depth)
+    water_table > FT(999) &&
+        throw(ArgumentError("water_table is uninitialized"))
+    water_table_layer = if water_table <= zero(FT)
+        0
+    elseif water_table <= FT(0.1)
+        1
+    else
+        layer = N_SOIL_LAYERS + 1
+        for candidate in 1:N_SOIL_LAYERS
+            if water_table < stage_b.zbotw[1, candidate]
+                layer = candidate
+                break
+            end
+        end
+        layer
+    end
+    last_permeable_layer = 1
+    for layer in 2:N_SOIL_LAYERS
+        last_permeable_layer = layer - 1
+        delzw[1, layer] < FT(0.0001) && break
+    end
+    oxic_temperature = zero(FT)
+    anoxic_temperature = zero(FT)
+    if water_table_layer == 0
+        for layer in 1:last_permeable_layer
+            anoxic_temperature +=
+                forcing.stage_b.tbar[1, layer] * delzw[1, layer]
+        end
+        anoxic_temperature /= stage_b.zbotw[1, last_permeable_layer]
+        oxic_temperature = parameters.minimum_decomposition_temperature
+    elseif water_table_layer == 1
+        oxic_temperature = forcing.stage_b.tbar[1, 1]
+        for layer in 2:last_permeable_layer
+            anoxic_temperature +=
+                forcing.stage_b.tbar[1, layer] * delzw[1, layer]
+        end
+        anoxic_temperature /=
+            stage_b.zbotw[1, last_permeable_layer] - delzw[1, 1]
+    else
+        for layer in 1:(water_table_layer - 1)
+            oxic_temperature += forcing.stage_b.tbar[1, layer] * delzw[1, layer]
+        end
+        oxic_temperature +=
+            forcing.stage_b.tbar[1, water_table_layer] *
+            (water_table - stage_b.zbotw[1, water_table_layer - 1])
+        oxic_temperature /= water_table
+        if stage_b.zbotw[1, last_permeable_layer] - water_table > zero(FT)
+            for layer in last_permeable_layer:-1:(water_table_layer + 1)
+                anoxic_temperature +=
+                    forcing.stage_b.tbar[1, layer] * delzw[1, layer]
+            end
+            anoxic_temperature +=
+                forcing.stage_b.tbar[1, water_table_layer] *
+                (stage_b.zbotw[1, water_table_layer] - one(FT))
+            anoxic_temperature /=
+                stage_b.zbotw[1, last_permeable_layer] - water_table
+        end
+    end
+    q10_oxic =
+        stage_b.tanhq10[1] +
+        stage_b.tanhq10[2] * tanh(
+            stage_b.tanhq10[3] *
+            (stage_b.tanhq10[4] - (oxic_temperature - stage_b.tfrez)),
+        )
+    q10_anoxic =
+        stage_b.tanhq10[1] +
+        stage_b.tanhq10[2] * tanh(
+            stage_b.tanhq10[3] *
+            (stage_b.tanhq10[4] - (anoxic_temperature - stage_b.tfrez)),
+        )
+    oxic_factor =
+        q10_oxic^(FT(0.1) * (oxic_temperature - stage_b.tfrez - FT(15)))
+    anoxic_factor =
+        q10_anoxic^(FT(0.1) * (anoxic_temperature - stage_b.tfrez - FT(15)))
+    oxic_rate, anoxic_rate = if peatland_type == 1
+        if water_table < zero(FT)
+            (
+                zero(FT),
+                -FT(0.183) * exp(-FT(18) * peat_depth) +
+                FT(0.03) * peat_depth +
+                FT(0.0134),
+            )
+        elseif water_table < FT(0.30)
+            (
+                FT(0.009) * (one(FT) - exp(-FT(20) * water_table)) +
+                FT(0.015) * water_table,
+                abs(
+                    FT(0.009) * exp(-FT(20) * water_table) -
+                    FT(0.183) * exp(-FT(18) * peat_depth) -
+                    FT(0.015) * water_table + FT(0.0044),
+                ),
+            )
+        else
+            anoxic =
+                if stage_b.zbotw[1, last_permeable_layer] - water_table >
+                   zero(FT)
+                    -FT(0.183) * exp(-FT(18) * peat_depth) +
+                    FT(0.003) * (peat_depth - water_table) +
+                    FT(0.183) * exp(-FT(18) * water_table)
+                else
+                    zero(FT)
+                end
+            (
+                FT(0.0134) - FT(0.183) * exp(-FT(18) * water_table) +
+                FT(0.003) * water_table,
+                anoxic,
+            )
+        end
+    else
+        if water_table < zero(FT)
+            (zero(FT), FT(0.01512) - FT(1.12) * exp(-FT(25) * peat_depth))
+        elseif water_table < FT(0.30)
+            (
+                -FT(0.01) * exp(-FT(40) * water_table) +
+                FT(0.015) * water_table +
+                FT(0.01),
+                abs(
+                    -FT(0.01) * exp(-FT(40) * water_table) -
+                    FT(1.12) * exp(-FT(25) * peat_depth) +
+                    FT(0.015) * water_table +
+                    FT(0.005119),
+                ),
+            )
+        else
+            anoxic =
+                if stage_b.zbotw[1, last_permeable_layer] - water_table >
+                   zero(FT)
+                    -FT(1.12) *
+                    (exp(-FT(25) * peat_depth) - exp(-FT(25) * water_table))
+                else
+                    zero(FT)
+                end
+            (FT(0.01512) - FT(1.12) * exp(-FT(25) * water_table), anoxic)
+        end
+    end
+    oxic_rate *= stage_b.base_rate_conversion
+    anoxic_rate *= stage_b.base_rate_conversion
+    oxic_carbon = _peat_storage(min(water_table, peat_depth))
+    anoxic_carbon = _peat_storage(peat_depth) - oxic_carbon
+    oxic = oxic_rate * oxic_carbon * oxic_factor
+    anoxic = anoxic_rate * anoxic_carbon * anoxic_factor * FT(0.025)
+    return oxic + anoxic, oxic, anoxic
+end
+
+function _zero_stage_c_audit!(audit)
+    shared = audit.shared
+    fill!(shared.ltresveg, 0)
+    fill!(shared.scresveg, 0)
+    fill!(shared.hetrsveg, 0)
+    fill!(shared.litres, 0)
+    fill!(shared.socres, 0)
+    fill!(shared.hetrores, 0)
+    fill!(shared.soilresp, 0)
+    fill!(shared.humtrsvg, 0)
+    fill!(shared.humiftrs, 0)
+    fill!(shared.litter_clamp_correction, 0)
+    fill!(shared.soil_clamp_correction, 0)
+    fill!(shared.turbation_litter_delta, 0)
+    fill!(shared.turbation_soil_delta, 0)
+    fill!(audit.moss_litter_respiration, 0)
+    fill!(audit.peat_soil_respiration, 0)
+    fill!(audit.upland_moss_soil_respiration, 0)
+    fill!(audit.oxic_peat_respiration, 0)
+    fill!(audit.anoxic_peat_respiration, 0)
+    fill!(audit.moss_litterfall, 0)
+    fill!(audit.moss_litter_respired_step, 0)
+    fill!(audit.moss_humified_step, 0)
+    fill!(audit.total_soil_respired_step, 0)
+    return nothing
+end
+
+"""
+    _stage_c_respiration_cached!(audit, state, parameters, forcing)
+
+Overwrite cache-owned shared, peat, and moss respiration diagnostics in
+pinned source loop and arithmetic order.
+
+# Arguments
+- `audit`: Stage C audit workspace mutated in place.
+- `state`: Post-pre-transfer recurrent carbon and geometry state.
+- `parameters`: Shared and specialized Stage C parameters.
+- `forcing`: Ordered Stage C forcing for the current day.
+
+# Returns
+`nothing`.
+"""
+function _stage_c_respiration_cached!(audit, state, parameters, forcing)
+    FT = eltype(state.shared_pools.litrmass)
+    shared = state.shared_pools
+    stage_b = parameters.stage_b
+    peatland = only(parameters.peatland_type) != 0
+    moss_type = only(parameters.moss_type)
+    ltresveg = audit.shared.ltresveg
+    scresveg = audit.shared.scresveg
+    moss_litter = audit.moss_litter_respiration
+    upland_moss_soil = audit.upland_moss_soil_respiration
+    for layer in 1:N_SOIL_LAYERS
+        litter_scalar, soil_scalar, temperature_factor, depth_factor =
+            _stage_c_environment(parameters, forcing, layer, peatland)
+        if !peatland && forcing.stage_b.fg[1] > stage_b.zero
+            ltresveg[1, N_CATEGORIES, layer] =
+                litter_scalar *
+                shared.litrmass[1, N_CATEGORIES, layer] *
+                stage_b.bsratelt_g *
+                stage_b.base_rate_conversion *
+                temperature_factor *
+                depth_factor
+            scresveg[1, N_CATEGORIES, layer] =
+                soil_scalar *
+                shared.soilcmas[1, N_CATEGORIES, layer] *
+                stage_b.bsratesc_g *
+                stage_b.base_rate_conversion *
+                temperature_factor *
+                depth_factor
+        end
+        if moss_type == 1 && peatland && layer == 1
+            moss_litter[1, layer] =
+                litter_scalar *
+                state.peat_moss.moss_litter[1, layer] *
+                parameters.moss_litter_rate[1] *
+                stage_b.base_rate_conversion *
+                temperature_factor
+        elseif moss_type == 2 && !peatland
+            moss_litter[1, layer] =
+                litter_scalar *
+                state.peat_moss.moss_litter[1, layer] *
+                parameters.moss_litter_rate[2] *
+                stage_b.base_rate_conversion *
+                temperature_factor *
+                depth_factor
+            upland_moss_soil[1, layer] =
+                soil_scalar *
+                state.peat_moss.upland_moss_soil_carbon[1, layer] *
+                parameters.moss_soil_rate[2] *
+                stage_b.base_rate_conversion *
+                temperature_factor *
+                depth_factor
+        end
+        for pft in 1:N_PFTS
+            forcing.stage_b.fcancmx[1, pft] > zero(FT) || continue
+            parameter_index = stage_b.sort[pft]
+            ltresveg[1, pft, layer] =
+                litter_scalar *
+                shared.litrmass[1, pft, layer] *
+                stage_b.bsratelt[parameter_index] *
+                stage_b.base_rate_conversion *
+                temperature_factor *
+                depth_factor
+            soil_rate =
+                peatland ? parameters.peat_base_soil_rate[parameter_index] :
+                stage_b.bsratesc[parameter_index]
+            scresveg[1, pft, layer] =
+                soil_scalar *
+                shared.soilcmas[1, pft, layer] *
+                soil_rate *
+                stage_b.base_rate_conversion *
+                temperature_factor *
+                depth_factor
+        end
+    end
+    peat_soil, oxic, anoxic = _peat_respiration(state, parameters, forcing)
+    audit.peat_soil_respiration[1] = peat_soil
+    audit.oxic_peat_respiration[1] = oxic
+    audit.anoxic_peat_respiration[1] = anoxic
+    return nothing
+end
+
+"""
+    _stage_c_pool_update_cached!(audit, state, parameters, forcing)
+
+Apply shared and specialized pool recurrences to cache-owned arrays in pinned
+source call and arithmetic order.
+
+# Arguments
+- `audit`: Respiration inputs and pool diagnostics mutated in place.
+- `state`: Recurrent carbon state mutated through the pool-update phase.
+- `parameters`: Shared and specialized Stage C parameters.
+- `forcing`: Ordered Stage C forcing for the current day.
+
+# Returns
+`nothing`.
+"""
+function _stage_c_pool_update_cached!(audit, state, parameters, forcing)
+    FT = eltype(state.shared_pools.litrmass)
+    shared_audit = audit.shared
+    stage_b = parameters.stage_b
+    shared = state.shared_pools
+    peat_moss = state.peat_moss
+    ltresveg = shared_audit.ltresveg
+    scresveg = shared_audit.scresveg
+    moss_litter_respiration = audit.moss_litter_respiration
+    peat_soil_respiration = audit.peat_soil_respiration
+    upland_moss_soil_respiration = audit.upland_moss_soil_respiration
+    for category in 1:N_CATEGORIES
+        covered =
+            category <= N_PFTS ?
+            forcing.stage_b.fcancmx[1, category] > stage_b.zero :
+            forcing.stage_b.fg[1] > stage_b.zero
+        if covered
+            for layer in 1:N_SOIL_LAYERS
+                shared_audit.hetrsveg[1, category] =
+                    (
+                        shared_audit.hetrsveg[1, category] +
+                        ltresveg[1, category, layer]
+                    ) + scresveg[1, category, layer]
+            end
+        end
+    end
+    for category in 1:N_CATEGORIES
+        cover =
+            category <= N_PFTS ? forcing.stage_b.fcancmx[1, category] :
+            forcing.stage_b.fg[1]
+        root =
+            category <= N_PFTS && cover > stage_b.zero ?
+            forcing.stage_b.rmrveg[1, category] : zero(FT)
+        shared_audit.soilresp[1] =
+            shared_audit.soilresp[1] +
+            cover * (shared_audit.hetrsveg[1, category] + root)
+        for layer in 1:N_SOIL_LAYERS
+            shared_audit.litres[1] =
+                shared_audit.litres[1] + cover * ltresveg[1, category, layer]
+            shared_audit.socres[1] =
+                shared_audit.socres[1] + cover * scresveg[1, category, layer]
+        end
+    end
+    peatland = only(parameters.peatland_type) != 0
+    moss_type = only(parameters.moss_type)
+    if peatland
+        shared_audit.socres[1] =
+            shared_audit.socres[1] + peat_soil_respiration[1]
+        shared_audit.soilresp[1] =
+            shared_audit.soilresp[1] + peat_soil_respiration[1]
+    end
+    if moss_type != 0
+        for layer in 1:N_SOIL_LAYERS
+            shared_audit.litres[1] =
+                shared_audit.litres[1] + moss_litter_respiration[1, layer]
+            audit.moss_litter_respired_step[1, layer] =
+                moss_litter_respiration[1, layer] *
+                (one(FT) / stage_b.rate_to_step) *
+                stage_b.deltat
+            shared_audit.soilresp[1] =
+                (shared_audit.soilresp[1] + moss_litter_respiration[1, layer]) +
+                upland_moss_soil_respiration[1, layer]
+        end
+        days = forcing.leap_year == 1 ? FT(366) : FT(365)
+        audit.moss_litterfall[1] =
+            peat_moss.moss_biomass[1] * parameters.moss_mortality[moss_type] /
+            days * stage_b.deltat
+    end
+    shared_audit.hetrores[1] = shared_audit.litres[1] + shared_audit.socres[1]
+    audit.total_soil_respired_step[1] =
+        shared_audit.socres[1] *
+        (one(FT) / stage_b.rate_to_step) *
+        stage_b.deltat
+    shared_audit.soilresp[1] =
+        shared_audit.soilresp[1] *
+        (one(FT) / stage_b.rate_to_step) *
+        stage_b.deltat
+    for category in 1:N_CATEGORIES
+        cover =
+            category <= N_PFTS ? forcing.stage_b.fcancmx[1, category] :
+            forcing.stage_b.fg[1]
+        _update_shared_pool_category!(
+            shared_audit,
+            shared,
+            stage_b,
+            ltresveg,
+            scresveg,
+            category,
+            cover,
+        )
+    end
+    if moss_type != 0
+        humic_factor = parameters.moss_humification[moss_type]
+        for layer in 1:N_SOIL_LAYERS
+            audit.moss_humified_step[1, layer] =
+                humic_factor * audit.moss_litter_respired_step[1, layer]
+            shared_audit.humiftrs[1] =
+                shared_audit.humiftrs[1] +
+                audit.moss_humified_step[1, layer] *
+                (stage_b.rate_to_step / stage_b.deltat)
+            peat_moss.moss_litter[1, layer] = if layer == 1
+                (
+                    (
+                        peat_moss.moss_litter[1, layer] +
+                        audit.moss_litterfall[1]
+                    ) - audit.moss_litter_respired_step[1, layer]
+                ) - audit.moss_humified_step[1, layer]
+            else
+                (
+                    peat_moss.moss_litter[1, layer] -
+                    audit.moss_litter_respired_step[1, layer]
+                ) - audit.moss_humified_step[1, layer]
+            end
+        end
+    end
+    if moss_type == 1 && peatland
+        moss_humification_total = zero(FT)
+        for layer in 1:N_SOIL_LAYERS
+            moss_humification_total += audit.moss_humified_step[1, layer]
+        end
+        peat_moss.peat_soil_carbon[1] =
+            peat_moss.peat_soil_carbon[1] +
+            FT(stage_b.spinfast) * (
+                moss_humification_total -
+                peat_soil_respiration[1] *
+                (one(FT) / stage_b.rate_to_step) *
+                stage_b.deltat
+            )
+    elseif moss_type == 2 && !peatland
+        for layer in 1:N_SOIL_LAYERS
+            peat_moss.upland_moss_soil_carbon[1, layer] =
+                peat_moss.upland_moss_soil_carbon[1, layer] +
+                FT(stage_b.spinfast) * (
+                    audit.moss_humified_step[1, layer] -
+                    upland_moss_soil_respiration[1, layer]
+                )
+        end
+    end
+    return nothing
+end
+
+function _peat_day_end!(geometry, zbot)
+    peat_depth = geometry.peat_depth[1]
+    bottom_layer = 1
+    for layer in 1:N_SOIL_LAYERS
+        peat_depth < zbot[layer] && break
+        bottom_layer = layer
+    end
+    bottom_layer == 1 && (bottom_layer = 2)
+    geometry.permeable_layer_thickness[1, bottom_layer] =
+        peat_depth - zbot[bottom_layer - 1]
+    geometry.soil_depth[1] = peat_depth
+    return nothing
+end
+
+"""
+    advance_stage_c(state, parameters, forcing)
+
+Apply one CLASSIC v2.0 C-scope soil-carbon transition in pinned Fortran call
+order. The input state is not mutated. Recurrent peat geometry in `state` is
+authoritative; `parameters.stage_b.delzw` is not used by this transition.
+
+# Arguments
+- `state`: Complete shared, peat-and-moss, and geometry state at day start.
+- `parameters`: Shared Stage B and specialized peat-and-moss parameters.
+- `forcing`: Shared drivers plus water table, moss NPP, and leap-year switch.
+
+# Returns
+A newly allocated [`CLASSICStageCTransition`](@ref) containing the recurrent
+state, source-order checkpoints, and shared and specialized audits.
+
+# Examples
+```julia
+using ClimaLand.Soil.Biogeochemistry.CLASSIC
+transition = advance_stage_c(state, parameters, forcing)
+```
+"""
+function advance_stage_c(
+    state::CLASSICStageCState{FT},
+    parameters::CLASSICStageCParameters{FT},
+    forcing::CLASSICStageCForcing{FT},
+) where {FT}
+    cache = _stage_c_cache(FT)
+    return advance_stage_c!(cache, state, parameters, forcing)
+end
+
+"""
+    advance_stage_c!(cache, state, parameters, forcing)
+
+Advance one Stage C day into reusable cache-owned state, audit, and phase
+arrays. The returned transition is overwritten by the next call with the same
+cache.
+
+# Arguments
+- `cache`: Model-owned Stage C transition and turbation workspace.
+- `state`: Complete recurrent state at the start of the day [kg C m⁻²; m].
+- `parameters`: Shared and specialized Stage C parameters.
+- `forcing`: Ordered shared, peat, and moss forcing for the day.
+
+# Returns
+The cache-owned [`CLASSICStageCTransition`](@ref). Copy arrays that must
+outlive the next invocation with the same cache.
+
+This cached developer seam is used by [`CLASSICStageCSoilModel`](@ref).
+"""
+function advance_stage_c!(
+    cache::CLASSICStageCCache{FT},
+    state::CLASSICStageCState{FT},
+    parameters::CLASSICStageCParameters{FT},
+    forcing::CLASSICStageCForcing{FT},
+) where {FT}
+    _validate_parameters(parameters.stage_b)
+    _validate_forcing(forcing.stage_b)
+    moss_type = only(parameters.moss_type)
+    moss_type == 0 &&
+        !iszero(only(forcing.moss_npp)) &&
+        throw(ArgumentError("moss_npp must be zero when moss_type is zero"))
+    transition = cache.transition
+    next_state = transition.state
+    next_shared = next_state.shared_pools
+    next_carbon = next_state.peat_moss
+    next_geometry = next_state.geometry
+    audit = transition.audit
+    phases = transition.phases
+    _zero_stage_c_audit!(audit)
+    _copy_stage_c_state!(next_state, state)
+    _apply_transfer!(next_shared, forcing.stage_b.competition)
+    _apply_transfer!(next_shared, forcing.stage_b.land_use)
+    _apply_transfer!(next_shared, forcing.stage_b.harvest)
+    _copy_state!(phases.shared.after_pre_transfers, next_shared)
+    _stage_c_respiration_cached!(audit, next_state, parameters, forcing)
+    _stage_c_pool_update_cached!(audit, next_state, parameters, forcing)
+    _copy_state!(phases.shared.after_pool_update, next_shared)
+    _copy_stage_c_carbon!(phases.after_pool_update, next_carbon)
+    _apply_transfer!(next_shared, forcing.stage_b.turnover)
+    _apply_transfer!(next_shared, forcing.stage_b.mortality)
+    _apply_transfer!(next_shared, forcing.stage_b.disturbance)
+    _copy_state!(phases.shared.before_turbation, next_shared)
+    if only(parameters.peatland_type) == 0
+        _turbate!(
+            next_shared,
+            parameters.stage_b,
+            forcing.stage_b,
+            cache.mixing,
+        )
+        for index in eachindex(next_shared.litrmass)
+            audit.shared.turbation_litter_delta[index] =
+                next_shared.litrmass[index] -
+                phases.shared.before_turbation.litrmass[index]
+            audit.shared.turbation_soil_delta[index] =
+                next_shared.soilcmas[index] -
+                phases.shared.before_turbation.soilcmas[index]
+        end
+    end
+    if moss_type != 0
+        next_carbon.moss_biomass[1] =
+            (next_carbon.moss_biomass[1] + forcing.moss_npp[1]) -
+            audit.moss_litterfall[1]
+    end
+    copyto!(phases.after_moss_update_biomass, next_carbon.moss_biomass)
+    fill!(phases.static_peat_reset_correction, zero(FT))
+    if only(parameters.peatland_type) != 0
+        if parameters.static_peat_depth == 1
+            next_geometry.peat_depth[1] = next_geometry.soil_depth[1]
+            previous = next_carbon.peat_soil_carbon[1]
+            next_carbon.peat_soil_carbon[1] =
+                _peat_storage(next_geometry.peat_depth[1])
+            phases.static_peat_reset_correction[1] =
+                next_carbon.peat_soil_carbon[1] - previous
+        else
+            next_geometry.peat_depth[1] =
+                _peat_depth(next_carbon.peat_soil_carbon[1])
+        end
+        _peat_day_end!(next_geometry, parameters.stage_b.zbot)
+    end
+    _copy_stage_c_geometry!(phases.final_geometry, next_geometry)
+    return transition
+end
+
 
 """
     advance!(model, Y, time)
@@ -1465,14 +3009,29 @@ function advance!(model::CLASSICSoilModel, Y, time)
     return transition
 end
 
+function advance!(model::CLASSICStageCSoilModel, Y, time)
+    forcing = forcing_at(model.drivers, time)
+    forcing isa CLASSICStageCForcing ||
+        throw(ArgumentError("Stage C provider returned Stage B forcing"))
+    _stage_c_state_from_prognostic!(model.cache.input_state, Y)
+    transition = advance_stage_c!(
+        model.cache,
+        model.cache.input_state,
+        model.parameters,
+        forcing,
+    )
+    set_prognostic_state!(Y, transition.state)
+    return transition
+end
+
 """
     DailyAdvance{M}
 
-Adapt a `CLASSICSoilModel` to the integrator callback interface.
+Adapt a standalone CLASSIC Stage B or Stage C model to the callback interface.
 `M` is the concrete model type.
 
 # Fields
-- `model`: Standalone CLASSIC model advanced by each callback invocation.
+- `model`: Standalone CLASSIC model advanced by each invocation.
 """
 struct DailyAdvance{M}
     model::M
@@ -1509,6 +3068,16 @@ A one-element tuple containing the interval-based daily callback.
 See also [`advance!`](@ref).
 """
 function Land.get_model_callbacks(model::CLASSICSoilModel; t0, Δt)
+    callback = Land.IntervalBasedCallback(
+        model.callback_period,
+        t0,
+        Δt,
+        DailyAdvance(model),
+    )
+    return (callback,)
+end
+
+function Land.get_model_callbacks(model::CLASSICStageCSoilModel; t0, Δt)
     callback = Land.IntervalBasedCallback(
         model.callback_period,
         t0,

@@ -13,6 +13,7 @@ ClimaLand.Soil.Biogeochemistry.CASA.CASASoilModel
 ClimaLand.Soil.Biogeochemistry.MIMICS.MIMICSSoilModel
 ClimaLand.Soil.Biogeochemistry.CORPSE.CORPSESoilModel
 ClimaLand.Soil.Biogeochemistry.CLASSIC.CLASSICSoilModel
+ClimaLand.Soil.Biogeochemistry.CLASSIC.CLASSICStageCSoilModel
 ```
 
 ## Parameter Structure
@@ -55,6 +56,14 @@ ClimaLand.Soil.Biogeochemistry.CORPSE.AbstractTemporalMode
 ClimaLand.Soil.Biogeochemistry.CORPSE.LegacyDaily
 ClimaLand.Soil.Biogeochemistry.CORPSE.ContinuousRate
 ClimaLand.Soil.Biogeochemistry.CLASSIC.CLASSICState
+ClimaLand.Soil.Biogeochemistry.CLASSIC.CLASSICPeatMossCarbonState
+ClimaLand.Soil.Biogeochemistry.CLASSIC.CLASSICPeatGeometryState
+ClimaLand.Soil.Biogeochemistry.CLASSIC.CLASSICStageCState
+ClimaLand.Soil.Biogeochemistry.CLASSIC.CLASSICStageCParameters
+ClimaLand.Soil.Biogeochemistry.CLASSIC.CLASSICStageCForcing
+ClimaLand.Soil.Biogeochemistry.CLASSIC.CLASSICStageCAudit
+ClimaLand.Soil.Biogeochemistry.CLASSIC.CLASSICStageCPhases
+ClimaLand.Soil.Biogeochemistry.CLASSIC.CLASSICStageCTransition
 ClimaLand.Soil.Biogeochemistry.CLASSIC.StageBTransfer
 ClimaLand.Soil.Biogeochemistry.CLASSIC.CLASSICForcing
 ClimaLand.Soil.Biogeochemistry.CLASSIC.CLASSICAudit
@@ -138,8 +147,11 @@ ClimaLand.Soil.Biogeochemistry.CLASSIC.classic_domain
 ClimaLand.Soil.Biogeochemistry.CLASSIC.forcing_at
 ClimaLand.Soil.Biogeochemistry.CLASSIC.advance!
 ClimaLand.Soil.Biogeochemistry.CLASSIC.advance_stage_b
+ClimaLand.Soil.Biogeochemistry.CLASSIC.advance_stage_c
+ClimaLand.Soil.Biogeochemistry.CLASSIC.advance_stage_c!
 ClimaLand.Soil.Biogeochemistry.CLASSIC.real_transition_is_accepted
 ClimaLand.Soil.Biogeochemistry.CLASSIC.state_from_prognostic
+ClimaLand.Soil.Biogeochemistry.CLASSIC.stage_c_state_from_prognostic
 ClimaLand.Soil.Biogeochemistry.CLASSIC.set_prognostic_state!
 ```
 
@@ -149,6 +161,9 @@ ClimaLand.Soil.Biogeochemistry.CLASSIC.set_prognostic_state!
 ClimaLand.Soil.Biogeochemistry.CLASSIC.advance_stage_b!
 ClimaLand.Soil.Biogeochemistry.CLASSIC._respiration!
 ClimaLand.Soil.Biogeochemistry.CLASSIC._update_pools_cached!
+ClimaLand.Soil.Biogeochemistry.CLASSIC._stage_c_respiration_cached!
+ClimaLand.Soil.Biogeochemistry.CLASSIC._stage_c_pool_update_cached!
+ClimaLand.Soil.Biogeochemistry.CLASSIC.CLASSICStageCCache
 ClimaLand.Soil.Biogeochemistry.CLASSIC._solve_mixing!
 ClimaLand.Soil.Biogeochemistry.CLASSIC._mix_column_cached!
 ClimaLand.Soil.Biogeochemistry.CLASSIC._turbate!
