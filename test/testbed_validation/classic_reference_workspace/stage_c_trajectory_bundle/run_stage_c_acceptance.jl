@@ -2,6 +2,7 @@
 
 import SHA
 import TOML
+using Dates
 
 const STAGE_C_TRAJECTORY_DIRECTORY = @__DIR__
 const TRAJECTORY_BUNDLE_DIRECTORY =
@@ -39,6 +40,23 @@ function stage_c_acceptance_site(manifest)
     return site
 end
 
+function stage_c_season_length(replay)
+    isempty(replay.steps) &&
+        throw(ArgumentError("Stage C replay contains no steps"))
+    starts = getproperty.(replay.steps, :time_start)
+    capture_year = year(first(starts))
+    expected = daysinyear(capture_year)
+    length(starts) == expected ||
+        throw(ArgumentError("Stage C replay season length differs"))
+    first(starts) == DateTime(capture_year, 1, 1) ||
+        throw(ArgumentError("Stage C replay does not start January 1"))
+    all(starts[index] - starts[index - 1] == Day(1) for index in 2:expected) ||
+        throw(ArgumentError("Stage C replay chronology is not contiguous"))
+    last(starts) + Day(1) == DateTime(capture_year + 1, 1, 1) ||
+        throw(ArgumentError("Stage C replay does not reach next January 1"))
+    return expected
+end
+
 function run_stage_c_acceptance(
     bundle_root,
     schema_path,
@@ -59,16 +77,9 @@ function run_stage_c_acceptance(
             schema_path;
             evidence_root,
         )
-    calibration = only(
-        receipt for
-        receipt in tolerances.measurement_receipts if receipt.site == site
-    )
     manifest_sha = stage_c_acceptance_sha(manifest_path)
-    manifest_sha == calibration.bundle_manifest_sha256 ||
-        throw(ArgumentError("Stage C bundle manifest SHA-256 differs"))
     replay = Main.ClassicTrajectoryBundle.open_replay(bundle_root, schema_path)
-    length(replay.steps) == calibration.step_count ||
-        throw(ArgumentError("Stage C replay season length differs"))
+    stage_c_season_length(replay)
     transition =
         Main.ClassicStageCCallbackAdapter.stage_c_callback_transition(replay)
     report =

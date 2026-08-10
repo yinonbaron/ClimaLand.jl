@@ -20,6 +20,83 @@ function write_activity_report(
     end
 end
 
+@testset "site extraction delegates scientific receipt validation" begin
+    mktempdir() do directory
+        policy = TOML.parsefile(EXTRACTION_POLICY)
+        policy["site"] = policy["site"][1:1]
+        policy["expected_site_count"] = 1
+        policy_path = joinpath(directory, "policy.toml")
+        open(policy_path, "w") do io
+            TOML.print(io, policy; sorted = true)
+        end
+        plan_path = joinpath(directory, "plan.toml")
+        build_extraction_plan(
+            plan_path,
+            policy_path,
+            TRAJECTORY_SCHEMA;
+            expected_site_count = 1,
+        )
+        validator_calls = Ref(0)
+        projector_calls = Ref(0)
+        validate_site_receipt = function (path, site, schema_sha256)
+            validator_calls[] += 1
+            receipt = TOML.parsefile(path)
+            @test receipt["site"] == site
+            @test receipt["trajectory_schema_sha256"] == schema_sha256
+            return receipt
+        end
+        project_site_receipt = function (receipt)
+            projector_calls[] += 1
+            return Dict(
+                "contract_version" => receipt["contract_version"],
+                "scientific_status" => receipt["scientific_status"],
+            )
+        end
+        capture! = function (site, workspace, required_fields)
+            capture = joinpath(workspace, "capture")
+            mkpath(capture)
+            write(joinpath(capture, "payload.bin"), site)
+            write_activity_report(
+                joinpath(workspace, "field_activity.toml"),
+                required_fields,
+            )
+            open(joinpath(workspace, "capture_receipt.toml"), "w") do io
+                TOML.print(
+                    io,
+                    Dict(
+                        "site" => site,
+                        "status" => "complete",
+                        "contract_version" => "stage_c_v1",
+                        "scientific_status" => "pass",
+                        "trajectory_schema_sha256" =>
+                            sha256_path(TRAJECTORY_SCHEMA),
+                    );
+                    sorted = true,
+                )
+            end
+        end
+        archives = joinpath(directory, "archives")
+        report = run_extraction_plan(
+            plan_path,
+            joinpath(directory, "work"),
+            archives,
+            capture!;
+            repository_root = joinpath(directory, "repository"),
+            validate_site_receipt,
+            project_site_receipt,
+        )
+        receipt = TOML.parsefile(
+            joinpath(archives, policy["site"][1]["name"] * ".receipt.toml"),
+        )
+        @test report.packed_count == 1
+        @test validator_calls[] == 1
+        @test projector_calls[] == 1
+        @test receipt["contract_version"] == "stage_c_v1"
+        @test receipt["scientific_status"] == "pass"
+        @test !haskey(receipt, "stage_b_status")
+    end
+end
+
 function synthetic_capture!(site, workspace, required_fields)
     capture = joinpath(workspace, "capture")
     mkpath(capture)

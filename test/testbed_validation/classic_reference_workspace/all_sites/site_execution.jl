@@ -9,7 +9,7 @@ include("semantic_time.jl")
 include(joinpath(@__DIR__, "..", "de_hai", "compare_de_hai_output.jl"))
 using .DEHaiOutputComparison: compare_de_hai_directories
 
-export execute_site!, sha256_file
+export execute_site!, sha256_file, stage_c_execution_contract
 
 const SHA256_PATTERN = r"^[0-9a-f]{64}$"
 const SOURCE_COMMIT_PATTERN = r"^[0-9a-f]{40}$"
@@ -22,6 +22,33 @@ const SEMANTIC_ERROR_PATTERNS = (
     r"\bfatal\b"i,
     r"segmentation fault"i,
     r"\bsegfault\b"i,
+)
+
+struct CaptureExecutionContract
+    contract_version::String
+    raw_directory::String
+    environment_prefix::String
+    expected_snapshot_field_count::Int
+    candidate_kind::String
+    ledger_label::String
+end
+
+const STAGE_B_EXECUTION_CONTRACT = CaptureExecutionContract(
+    "stage_b_v5",
+    "stage_b_snapshots",
+    "CLASSIC_STAGE_B",
+    EXPECTED_SNAPSHOT_FIELD_COUNT,
+    "instrumented_stage_b_v5",
+    "Stage B completion ledger",
+)
+
+stage_c_execution_contract() = CaptureExecutionContract(
+    "stage_c_v1",
+    "stage_c_snapshots",
+    "CLASSIC_STAGE_C",
+    101,
+    "instrumented_stage_c_v1",
+    "Stage C completion ledger",
 )
 
 sha256_file(path) = bytes2hex(open(SHA.sha256, path))
@@ -78,7 +105,7 @@ function validate_config(config)
             throw(ArgumentError("site execution config has invalid $property"))
     end
     config.source_commit isa AbstractString &&
-    occursin(SOURCE_COMMIT_PATTERN, config.source_commit) ||
+        occursin(SOURCE_COMMIT_PATTERN, config.source_commit) ||
         throw(ArgumentError("site execution config has invalid source_commit"))
     return nothing
 end
@@ -203,7 +230,7 @@ function parse_run_end_year(path)
     return parse(Int, only(matches).captures[1])
 end
 
-function prepare_workspace(site, workspace, config, oracle)
+function prepare_workspace(site, workspace, config, oracle, contract)
     ispath(workspace) &&
         throw(ArgumentError("refusing to overwrite workspace: $workspace"))
     run_root = joinpath(abspath(workspace), "run")
@@ -224,15 +251,15 @@ function prepare_workspace(site, workspace, config, oracle)
         evidence_root,
         job_options_path,
         initial_condition_path,
-        raw_root = joinpath(run_root, "stage_b_snapshots"),
+        raw_root = joinpath(run_root, contract.raw_directory),
     )
 end
 
-function command_specification(site, prepared, config)
+function command_specification(site, prepared, config, contract)
     environment = [
-        "CLASSIC_STAGE_B_CAPTURE_MODE=all_daily",
-        "CLASSIC_STAGE_B_CAPTURE_MAX_EVENTS=$(config.max_events)",
-        "CLASSIC_STAGE_B_SNAPSHOT_ROOT=/work_zone/run_tmp/stage_b_snapshots",
+        "$(contract.environment_prefix)_CAPTURE_MODE=all_daily",
+        "$(contract.environment_prefix)_CAPTURE_MAX_EVENTS=$(config.max_events)",
+        "$(contract.environment_prefix)_SNAPSHOT_ROOT=/work_zone/run_tmp/$(contract.raw_directory)",
     ]
     arguments = [
         "apptainer",
@@ -291,7 +318,7 @@ function semantic_log_issues(path, run_end_year)
     return unique(issues)
 end
 
-function validate_event_payload(path, index)
+function validate_event_payload(path, index, contract)
     isdir(path) ||
         throw(ArgumentError("snapshot event $index directory is missing"))
     entries = readdir(path)
@@ -302,26 +329,28 @@ function validate_event_payload(path, index)
         throw(ArgumentError("snapshot event $index contains non-file payloads"))
     binaries = sort!(filter(name -> endswith(name, ".bin"), entries))
     shapes = sort!(filter(name -> endswith(name, ".shape"), entries))
-    length(binaries) == EXPECTED_SNAPSHOT_FIELD_COUNT || throw(
+    length(binaries) == contract.expected_snapshot_field_count || throw(
         ArgumentError(
-            "snapshot event $index does not contain 66 binary fields",
+            "snapshot event $index does not contain $(contract.expected_snapshot_field_count) binary fields",
         ),
     )
-    length(shapes) == EXPECTED_SNAPSHOT_FIELD_COUNT || throw(
-        ArgumentError("snapshot event $index does not contain 66 shape fields"),
+    length(shapes) == contract.expected_snapshot_field_count || throw(
+        ArgumentError(
+            "snapshot event $index does not contain $(contract.expected_snapshot_field_count) shape fields",
+        ),
     )
     Set(first.(splitext.(binaries))) == Set(first.(splitext.(shapes))) ||
         throw(ArgumentError("snapshot event $index binary/shape names differ"))
-    length(entries) == 2 * EXPECTED_SNAPSHOT_FIELD_COUNT || throw(
+    length(entries) == 2 * contract.expected_snapshot_field_count || throw(
         ArgumentError("snapshot event $index contains unexpected payloads"),
     )
     return nothing
 end
 
-function validate_ledger(raw_root, expected_count)
+function validate_ledger(raw_root, expected_count, contract)
     ledger_path = required_file(
         joinpath(raw_root, "daily", "event_ledger.raw"),
-        "Stage B completion ledger",
+        contract.ledger_label,
     )
     lines = readlines(ledger_path)
     length(lines) == expected_count + 2 ||
@@ -343,7 +372,11 @@ function validate_ledger(raw_root, expected_count)
         columns[3] == "daily/$event" || throw(
             ArgumentError("completion ledger event path differs at row $index"),
         )
-        validate_event_payload(joinpath(raw_root, "daily", event), index)
+        validate_event_payload(
+            joinpath(raw_root, "daily", event),
+            index,
+            contract,
+        )
     end
     return (; ledger_path, event_count = expected_count)
 end
@@ -366,7 +399,7 @@ function write_manifest(path, root)
     return files
 end
 
-function compare_outputs!(site, prepared, oracle, evidence_root)
+function compare_outputs!(site, prepared, oracle, evidence_root, contract)
     oracle_manifest_path = joinpath(evidence_root, "oracle_outputs.sha256")
     candidate_manifest_path =
         joinpath(evidence_root, "candidate_outputs.sha256")
@@ -411,7 +444,7 @@ function compare_outputs!(site, prepared, oracle, evidence_root)
         "status" => report.ok ? "pass" : "failed",
         "result" => report.ok ? "pass" : "fail",
         "reference_kind" => "fresh_local_fortran",
-        "candidate_kind" => "instrumented_stage_b_v5",
+        "candidate_kind" => contract.candidate_kind,
         "synthetic_data_used" => false,
         "criteria" => EXACT_COMPARISON_CRITERIA,
         "compared_files" => length(report.compared_files),
@@ -428,8 +461,8 @@ function compare_outputs!(site, prepared, oracle, evidence_root)
     receipt_path = joinpath(evidence_root, "nonperturbation_receipt.toml")
     write_toml(receipt_path, receipt)
     report.ok &&
-    length(report.compared_files) == EXPECTED_OUTPUT_COUNT &&
-    receipt["failed_files"] == 0 || throw(
+        length(report.compared_files) == EXPECTED_OUTPUT_COUNT &&
+        receipt["failed_files"] == 0 || throw(
         ArgumentError(
             "$site exact 57-file nonperturbation comparison failed: " *
             join(comparison_issues, "; "),
@@ -450,6 +483,7 @@ function execution_receipt(
     resource_time_path,
     exit_code,
     ledger = nothing,
+    contract = STAGE_B_EXECUTION_CONTRACT,
 )
     cycle = oracle_first_cycle(oracle)
     table = Dict(
@@ -459,7 +493,8 @@ function execution_receipt(
         "issue" => issues,
         "exit_code" => exit_code,
         "reference_kind" => "fresh_local_fortran",
-        "candidate_kind" => "instrumented_stage_b_v5",
+        "candidate_kind" => contract.candidate_kind,
+        "capture_contract" => contract.contract_version,
         "capture_mode" => "all_daily",
         "capture_year" => cycle.capture_year,
         "capture_event_count" => cycle.event_count,
@@ -504,7 +539,13 @@ binary with bounded all-daily capture, reject semantic failures, verify the
 single append-only completion ledger and every event payload, and compare all
 57 daily NetCDF outputs exactly with the pinned fresh-local #98 oracle.
 """
-function execute_site!(site, workspace, config; command_runner = run)
+function execute_site!(
+    site,
+    workspace,
+    config;
+    command_runner = run,
+    contract = STAGE_B_EXECUTION_CONTRACT,
+)
     site isa AbstractString && !isempty(site) ||
         throw(ArgumentError("site must be a nonempty string"))
     validate_config(config)
@@ -512,10 +553,10 @@ function execute_site!(site, workspace, config; command_runner = run)
     cycle = oracle_first_cycle(oracle)
     config.max_events == cycle.event_count ||
         throw(ArgumentError("max_events differs from oracle first-year length"))
-    prepared = prepare_workspace(site, workspace, config, oracle)
+    prepared = prepare_workspace(site, workspace, config, oracle, contract)
     run_end_year = parse_run_end_year(prepared.job_options_path)
 
-    command = command_specification(site, prepared, config)
+    command = command_specification(site, prepared, config, contract)
     command_path = joinpath(prepared.evidence_root, "command.txt")
     run_log_path = joinpath(prepared.evidence_root, "run.log")
     resource_time_path = joinpath(prepared.evidence_root, "resource_time.txt")
@@ -552,6 +593,8 @@ function execute_site!(site, workspace, config; command_runner = run)
                 run_log_path,
                 resource_time_path,
                 1,
+                nothing,
+                contract,
             ),
         )
         throw(ArgumentError(join(issues, "; ")))
@@ -580,6 +623,8 @@ function execute_site!(site, workspace, config; command_runner = run)
                 run_log_path,
                 resource_time_path,
                 exit_code,
+                nothing,
+                contract,
             ),
         )
         throw(
@@ -589,7 +634,7 @@ function execute_site!(site, workspace, config; command_runner = run)
         )
     end
 
-    ledger = validate_ledger(prepared.raw_root, config.max_events)
+    ledger = validate_ledger(prepared.raw_root, config.max_events, contract)
     write_toml(
         execution_receipt_path,
         execution_receipt(
@@ -604,10 +649,16 @@ function execute_site!(site, workspace, config; command_runner = run)
             resource_time_path,
             exit_code,
             ledger,
+            contract,
         ),
     )
-    comparison =
-        compare_outputs!(site, prepared, oracle, prepared.evidence_root)
+    comparison = compare_outputs!(
+        site,
+        prepared,
+        oracle,
+        prepared.evidence_root,
+        contract,
+    )
     return (;
         site,
         run_root = prepared.run_root,

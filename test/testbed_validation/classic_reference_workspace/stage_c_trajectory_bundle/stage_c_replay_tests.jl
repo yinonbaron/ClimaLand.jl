@@ -1,4 +1,5 @@
 using Test
+using Dates
 import TOML
 
 @testset "Stage C replay uses the public callback seam" begin
@@ -114,8 +115,21 @@ end
         include(runner_path)
         @test isdefined(Main, :run_stage_c_acceptance)
         @test isdefined(Main, :stage_c_acceptance_main)
+        @test isdefined(Main, :stage_c_season_length)
         @test stage_c_acceptance_site(
             Dict("trajectory" => Dict("site" => "CA-Mer")),
         ) == "CA-Mer"
+        @test stage_c_season_length((;
+            steps = [
+                (; time_start = DateTime(2004, 1, 1) + Day(index - 1)) for
+                index in 1:366
+            ],
+        ),) == 366
+        @test_throws ArgumentError stage_c_season_length((;
+            steps = [
+                (; time_start = DateTime(2004, 1, 1) + Day(index - 1)) for
+                index in 1:365
+            ],
+        ),)
     end
 end

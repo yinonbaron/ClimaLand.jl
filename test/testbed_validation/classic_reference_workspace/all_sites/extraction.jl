@@ -11,9 +11,10 @@ export build_extraction_plan,
 const SHA256_PATTERN = r"^[0-9a-f]{64}$"
 const SAFE_SITE = r"^[A-Z0-9]{2,3}-[A-Za-z0-9]{2,3}$"
 
-sha256_path(path) = open(path) do io
-    bytes2hex(SHA.sha256(io))
-end
+sha256_path(path) =
+    open(path) do io
+        bytes2hex(SHA.sha256(io))
+    end
 
 valid_sha256(value) =
     value isa AbstractString && occursin(SHA256_PATTERN, value)
@@ -192,7 +193,7 @@ function validate_activity(path, required_fields)
     records = Dict(field["name"] => field for field in fields)
     missing = sort!([
         name for name in required_fields if !haskey(records, name) ||
-            get(records[name], "present", false) !== true
+        get(records[name], "present", false) !== true
     ])
     for (name, record) in records
         haskey(record, "active") && record["active"] isa Bool ||
@@ -217,8 +218,8 @@ function validate_activity(path, required_fields)
     end
     inactive = sort!([
         name for name in required_fields if haskey(records, name) &&
-            get(records[name], "present", false) === true &&
-            get(records[name], "active", false) !== true
+        get(records[name], "present", false) === true &&
+        get(records[name], "active", false) !== true
     ])
     return (; missing, inactive)
 end
@@ -318,16 +319,44 @@ function validate_capture_receipt(path, site, schema_sha256)
         candidate_time_file_sha =
             get(receipt, "candidate_daily_time_file_sha256", nothing)
         valid_sha256(oracle_time_file_sha) &&
-        valid_sha256(candidate_time_file_sha) ||
+            valid_sha256(candidate_time_file_sha) ||
             throw(ArgumentError("capture daily time file SHA is invalid"))
         oracle_time_sha = get(receipt, "oracle_daily_time_sha256", nothing)
         candidate_time_sha =
             get(receipt, "candidate_daily_time_sha256", nothing)
         valid_sha256(oracle_time_sha) &&
-        oracle_time_sha == candidate_time_sha ||
+            oracle_time_sha == candidate_time_sha ||
             throw(ArgumentError("capture daily time hash differs from oracle"))
     end
     return receipt
+end
+
+function stage_b_capture_receipt_fields(receipt)
+    get(receipt, "status", nothing) == "complete" || return Dict{String, Any}()
+    keys = (
+        "reference_kind",
+        "oracle_contract",
+        "synthetic_data_used",
+        "complete_seasonal_cycle",
+        "step_count",
+        "capture_year",
+        "capture_event_count",
+        "capture_source_calendar",
+        "capture_first_time",
+        "capture_last_time",
+        "capture_next_year_start",
+        "oracle_daily_time_file_sha256",
+        "candidate_daily_time_file_sha256",
+        "oracle_daily_time_sha256",
+        "candidate_daily_time_sha256",
+        "nonperturbation_result",
+        "stage_b_status",
+        "replay_claimed",
+        "stage_c_semantics_excluded",
+        "deferred_issue",
+        "provenance",
+    )
+    return Dict(key => receipt[key] for key in keys)
 end
 
 function pack_capture(capture_directory, destination)
@@ -474,8 +503,8 @@ function verify_interrupted_archive(archive_path, expected_records)
     all(
         header ->
             header.type in (:file, :directory) &&
-            isempty(header.link) &&
-            safe_interruption_path(header.path),
+                isempty(header.link) &&
+                safe_interruption_path(header.path),
         headers,
     ) || throw(ArgumentError("interruption archive contains an unsafe member"))
     expected_files = Set(record["path"] for record in expected_records)
@@ -596,8 +625,8 @@ function prepare_extraction_resume(
     all(
         name ->
             name in expected_files &&
-            isfile(joinpath(archive_root, name)) &&
-            !islink(joinpath(archive_root, name)),
+                isfile(joinpath(archive_root, name)) &&
+                !islink(joinpath(archive_root, name)),
         archive_entries,
     ) || throw(ArgumentError("resume archive root contains an extra artifact"))
     actual_files = Set(archive_entries)
@@ -647,9 +676,9 @@ function prepare_extraction_resume(
         joinpath(work_root, sites[next_index]["name"] * ".capture")
     work_entries = readdir(work_root)
     length(work_entries) == 1 &&
-    only(work_entries) == basename(expected_workspace) &&
-    isdir(expected_workspace) &&
-    !islink(expected_workspace) || throw(
+        only(work_entries) == basename(expected_workspace) &&
+        isdir(expected_workspace) &&
+        !islink(expected_workspace) || throw(
         ArgumentError(
             "resume work root does not contain exactly the interrupted site",
         ),
@@ -695,6 +724,8 @@ function run_extraction_plan(
     repository_root,
     stop_on_failure = false,
     resume = nothing,
+    validate_site_receipt = validate_capture_receipt,
+    project_site_receipt = stage_b_capture_receipt_fields,
 )
     plan = TOML.parsefile(plan_path)
     get(plan, "schema_version", nothing) == 1 ||
@@ -792,11 +823,8 @@ function run_extraction_plan(
                 joinpath(capture_directory, "capture_receipt.toml")
             isfile(capture_receipt_path) ||
                 throw(ArgumentError("capture lacks capture_receipt.toml"))
-            capture_receipt = validate_capture_receipt(
-                capture_receipt_path,
-                site,
-                schema_sha256,
-            )
+            capture_receipt =
+                validate_site_receipt(capture_receipt_path, site, schema_sha256)
             for evidence_path in (activity_path, capture_receipt_path)
                 destination =
                     joinpath(capture_directory, basename(evidence_path))
@@ -844,33 +872,7 @@ function run_extraction_plan(
                     capture_receipt["status"] == "complete" ? String[] :
                     plan["acceptance_blockers"],
             )
-            if capture_receipt["status"] == "complete"
-                for key in (
-                    "reference_kind",
-                    "oracle_contract",
-                    "synthetic_data_used",
-                    "complete_seasonal_cycle",
-                    "step_count",
-                    "capture_year",
-                    "capture_event_count",
-                    "capture_source_calendar",
-                    "capture_first_time",
-                    "capture_last_time",
-                    "capture_next_year_start",
-                    "oracle_daily_time_file_sha256",
-                    "candidate_daily_time_file_sha256",
-                    "oracle_daily_time_sha256",
-                    "candidate_daily_time_sha256",
-                    "nonperturbation_result",
-                    "stage_b_status",
-                    "replay_claimed",
-                    "stage_c_semantics_excluded",
-                    "deferred_issue",
-                    "provenance",
-                )
-                    receipt[key] = capture_receipt[key]
-                end
-            end
+            merge!(receipt, project_site_receipt(capture_receipt))
             write_toml_atomic(receipt_path, receipt)
             if !isnothing(resume)
                 validate_resume_report(

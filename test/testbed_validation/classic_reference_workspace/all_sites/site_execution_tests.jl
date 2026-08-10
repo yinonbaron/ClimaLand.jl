@@ -4,7 +4,8 @@ import NCDatasets
 import TOML
 
 include("site_execution.jl")
-using .ClassicSiteExecution: execute_site!, sha256_file
+using .ClassicSiteExecution:
+    execute_site!, sha256_file, stage_c_execution_contract
 
 const SITE = "AA-One"
 
@@ -33,6 +34,16 @@ function write_daily_file(path, variable_name, values)
         variable.attrib["coordinates"] = "longitude latitude"
         variable[:, :, :] = reshape(Float64.(values), 1, 1, :)
     end
+end
+
+@testset "Stage C execution contract changes only capture instrumentation" begin
+    contract = stage_c_execution_contract()
+    @test contract.contract_version == "stage_c_v1"
+    @test contract.raw_directory == "stage_c_snapshots"
+    @test contract.environment_prefix == "CLASSIC_STAGE_C"
+    @test contract.expected_snapshot_field_count == 101
+    @test contract.candidate_kind == "instrumented_stage_c_v1"
+    @test contract.ledger_label == "Stage C completion ledger"
 end
 
 function write_oracle(root; run_end_year = 2001)
