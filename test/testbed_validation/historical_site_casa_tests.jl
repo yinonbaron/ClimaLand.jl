@@ -40,16 +40,12 @@ end
 
 @testset "CASA historical-only execution excludes spinup" begin
     core = TestbedReferenceCellComparisons.core_cell_collection()
-    collection = TestbedReferenceCellComparisons.subset(
-        core,
-        (first(core.cells).id,),
-    )
+    collection =
+        TestbedReferenceCellComparisons.subset(core, (first(core.cells).id,))
     stage = TestbedNativeWorkflow.NativeStage(:historical, 2, 1)
     for configuration in (:carbon_only, :carbon_nitrogen)
-        setup = TestbedSelectedCASAWorkflow.load_setup(
-            configuration;
-            collection,
-        )
+        setup =
+            TestbedSelectedCASAWorkflow.load_setup(configuration; collection)
         mktempdir() do output_dir
             result = TestbedSelectedCASAWorkflow.run_selected_case(
                 output_dir;
@@ -110,6 +106,21 @@ end
     @test result.stages == (:historical,)
 end
 
+@testset "CASA comparison report includes aggregate results" begin
+    report = Dict(
+        "initialization_comparison" => Dict("all_match" => true),
+        "historical_comparison" => Dict("all_match" => true),
+        "boundary_comparison" =>
+            Dict("historical" => Dict("all_match" => true)),
+        "carbon_budget" => Dict("all_close" => true),
+    )
+
+    comparison = TestbedHistoricalSiteCASA.comparison_report(report, "CASA-C")
+
+    @test comparison["all_match"]
+    @test comparison["fortran_coverage"] isa AbstractDict
+end
+
 @testset "CASA normalized diagnostic contract" begin
     required = Set((
         "plant_carbon",
@@ -121,11 +132,8 @@ end
     @test required == TestbedHistoricalSiteCASA.COMMON_DIAGNOSTICS
     @test TestbedHistoricalSiteCASA.CN_DIAGNOSTICS ==
           Set(("plant_nitrogen", "soil_nitrogen", "mineral_nitrogen"))
-    example = TestbedHistoricalSiteCASA.series(
-        zeros(114),
-        "kg C m-2",
-        "annual_mean",
-    )
+    example =
+        TestbedHistoricalSiteCASA.series(zeros(114), "kg C m-2", "annual_mean")
     @test length(example.values) == 114
     @test example.units == "kg C m-2"
     @test example.aggregation == "annual_mean"

@@ -111,7 +111,13 @@ condition.
 
 ## Run the tutorial
 
-From the repository root, use the simulation environment:
+From the repository root, instantiate the simulation environment once:
+
+```sh
+julia --project=.buildkite -e 'using Pkg; Pkg.instantiate()'
+```
+
+Then run the tutorial:
 
 ```sh
 julia --threads=1 --project=.buildkite docs/src/tutorials/integrated/historical_testbed_comparison.jl

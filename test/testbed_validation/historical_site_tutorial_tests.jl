@@ -15,6 +15,51 @@ include(
 
 const HistoricalTutorial = HistoricalTestbedComparisonTutorial
 
+function run_with_late_bound_runner(directory)
+    Core.eval(
+        @__MODULE__,
+        quote
+            function late_bound_historical_runner(
+                model;
+                cell_id,
+                output_dir,
+                workers,
+            )
+                return (;
+                    model,
+                    cell_id,
+                    site = (; longitude = -75.0, latitude = 8.53, pft = 14),
+                    years = 1901:2014,
+                    initial_state_source = (;
+                        artifact = "pinned-test-artifact",
+                        boundary = "post_spinup",
+                    ),
+                    stages = (:historical,),
+                    provenance = Dict(
+                        "fortran_executed" => false,
+                        "spinup_executed" => false,
+                    ),
+                    passed = true,
+                )
+            end
+        end,
+    )
+    runner =
+        Base.invokelatest(getfield, @__MODULE__, :late_bound_historical_runner)
+    return HistoricalTutorial.run_models(
+        directory;
+        models = ("CASA-C",),
+        runner,
+    )
+end
+
+@testset "historical tutorial accepts a late-bound adapter" begin
+    mktempdir() do directory
+        result = only(run_with_late_bound_runner(directory))
+        @test result.model == "CASA-C"
+    end
+end
+
 @testset "historical site tutorial entry point" begin
     api = HistoricalTutorial.historical_site_api()
     @test Set(api.available_historical_site_models()) ==
@@ -23,11 +68,8 @@ const HistoricalTutorial = HistoricalTestbedComparisonTutorial
     calls = NamedTuple[]
     function fake_runner(model; cell_id, output_dir, workers)
         push!(calls, (; model, cell_id, output_dir, workers))
-        series = (;
-            values = ones(114),
-            units = "kg C m-2",
-            aggregation = "annual",
-        )
+        series =
+            (; values = ones(114), units = "kg C m-2", aggregation = "annual")
         return (;
             model,
             cell_id,
@@ -71,8 +113,7 @@ const HistoricalTutorial = HistoricalTestbedComparisonTutorial
             @test output == directory
             @test length(results) == 5
             @test all(
-                length(summary.common["gpp"]) == 114 for
-                summary in summaries
+                length(summary.common["gpp"]) == 114 for summary in summaries
             )
             (; common_path = "common.png")
         end
@@ -96,7 +137,7 @@ const HistoricalTutorial = HistoricalTestbedComparisonTutorial
         @test all(run.stages == (:historical,) for run in result.results)
         @test all(
             !run.provenance["fortran_executed"] &&
-            !run.provenance["spinup_executed"] for run in result.results
+                !run.provenance["spinup_executed"] for run in result.results
         )
     end
 end

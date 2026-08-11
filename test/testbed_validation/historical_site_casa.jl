@@ -67,11 +67,8 @@ function artifact_payload(directory, role)
         error("Pinned artifact does not declare its $role payload")
     path = joinpath(directory, payload)
     isfile(path) || error("Pinned artifact $role payload is missing")
-    expected = get(
-        get(manifest, "files", Dict{String, Any}()),
-        payload,
-        nothing,
-    )
+    expected =
+        get(get(manifest, "files", Dict{String, Any}()), payload, nothing)
     expected == sha256sum(path) ||
         error("Pinned artifact $role payload failed SHA-256 verification")
     return path, manifest_path
@@ -98,8 +95,8 @@ function site_metadata(setup, collection)
     point = only(setup.grid)
     cell = only(collection.cells)
     return (;
-        longitude =
-            point.longitude > 180 ? point.longitude - 360 : point.longitude,
+        longitude = point.longitude > 180 ? point.longitude - 360 :
+                    point.longitude,
         latitude = point.latitude,
         pft = point.pft,
         reasons = copy(cell.reasons),
@@ -115,9 +112,8 @@ function comparison_passed(comparison)
     )
     budgets = get(comparison, "budget", Dict{String, Any}())
     budget_close =
-        !isempty(budgets) && all(
-            get(budget, "all_close", false) for budget in values(budgets)
-        )
+        !isempty(budgets) &&
+        all(get(budget, "all_close", false) for budget in values(budgets))
     return retained && budget_close
 end
 
@@ -151,12 +147,8 @@ end
 function annual_mean(output, names)
     return [
         sum(
-            sum(
-                output[name][
-                    1,
-                    ((year - 1) * 365 + 1):(365year),
-                ],
-            ) for name in names
+            sum(output[name][1, ((year - 1) * 365 + 1):(365year)]) for
+            name in names
         ) / 365 for year in 1:114
     ]
 end
@@ -164,8 +156,8 @@ end
 function annual_total(output, name)
     day_seconds = 86400.0
     return [
-        sum(output[name][1, ((year - 1) * 365 + 1):(365year)]) *
-        day_seconds for year in 1:114
+        sum(output[name][1, ((year - 1) * 365 + 1):(365year)]) * day_seconds for
+        year in 1:114
     ]
 end
 
@@ -196,19 +188,13 @@ function annual_diagnostics(path, configuration)
                 "annual_mean",
             ),
             "soil_carbon" => series(
-                annual_mean(
-                    output,
-                    soil_pool_names,
-                ),
+                annual_mean(output, soil_pool_names),
                 "kg C m-2",
                 "annual_mean",
             ),
             "gpp" => series(gpp, "kg C m-2 yr-1", "annual_total"),
-            "autotrophic_respiration" => series(
-                gpp .- npp,
-                "kg C m-2 yr-1",
-                "annual_total",
-            ),
+            "autotrophic_respiration" =>
+                series(gpp .- npp, "kg C m-2 yr-1", "annual_total"),
             "heterotrophic_respiration" => series(
                 annual_total(output, "diagnostic__cresp"),
                 "kg C m-2 yr-1",
@@ -266,6 +252,48 @@ function annual_diagnostics(path, configuration)
     end
 end
 
+function comparison_report(report, model)
+    comparison = Dict{String, Any}(
+        "restart" =>
+            get(report, "initialization_comparison", Dict{String, Any}()),
+        "historical" =>
+            get(report, "historical_comparison", Dict{String, Any}()),
+        "final_state" => get(
+            get(report, "boundary_comparison", Dict{String, Any}()),
+            "historical",
+            Dict{String, Any}(),
+        ),
+        "budget" => Dict(
+            "carbon" => get(report, "carbon_budget", Dict{String, Any}()),
+        ),
+    )
+    if model == "CASA-CN"
+        comparison["budget"]["nitrogen"] =
+            get(report, "nitrogen_budget", Dict{String, Any}())
+    end
+    comparison["all_match"] = comparison_passed(comparison)
+    historical = comparison["historical"]
+    comparison["fortran_coverage"] = Dict(
+        "fixed_daily_samples" => haskey(
+            get(historical, "source", Dict{String, Any}()),
+            "fresh_fortran",
+        ),
+        "annual_summaries" => haskey(
+            get(
+                get(historical, "annual", Dict{String, Any}()),
+                "source",
+                Dict{String, Any}(),
+            ),
+            "fresh_fortran",
+        ),
+        "final_state" => haskey(
+            get(comparison["final_state"], "source", Dict{String, Any}()),
+            "fresh_fortran",
+        ),
+    )
+    return comparison
+end
+
 function run_casa_historical_site(
     model;
     cell_id,
@@ -307,57 +335,7 @@ function run_casa_historical_site(
         setup_override = setup,
     )
     report = TOML.parsefile(result.report)
-    comparison = Dict(
-        "restart" => get(
-            report,
-            "initialization_comparison",
-            Dict{String, Any}(),
-        ),
-        "historical" => get(
-            report,
-            "historical_comparison",
-            Dict{String, Any}(),
-        ),
-        "final_state" => get(
-            get(report, "boundary_comparison", Dict{String, Any}()),
-            "historical",
-            Dict{String, Any}(),
-        ),
-        "budget" => Dict(
-            "carbon" => get(
-                report,
-                "carbon_budget",
-                Dict{String, Any}(),
-            ),
-        ),
-    )
-    if model == "CASA-CN"
-        comparison["budget"]["nitrogen"] = get(
-            report,
-            "nitrogen_budget",
-            Dict{String, Any}(),
-        )
-    end
-    comparison["all_match"] = comparison_passed(comparison)
-    historical = comparison["historical"]
-    comparison["fortran_coverage"] = Dict(
-        "fixed_daily_samples" => haskey(
-            get(historical, "source", Dict{String, Any}()),
-            "fresh_fortran",
-        ),
-        "annual_summaries" => haskey(
-            get(
-                get(historical, "annual", Dict{String, Any}()),
-                "source",
-                Dict{String, Any}(),
-            ),
-            "fresh_fortran",
-        ),
-        "final_state" => haskey(
-            get(comparison["final_state"], "source", Dict{String, Any}()),
-            "fresh_fortran",
-        ),
-    )
+    comparison = comparison_report(report, model)
     initial_state_source = (;
         artifact = inputs.reference_hash,
         reference = inputs.reference,
@@ -393,12 +371,7 @@ struct CASAAdapter
 end
 
 (adapter::CASAAdapter)(; cell_id, output_dir, workers) =
-    run_casa_historical_site(
-        adapter.model;
-        cell_id,
-        output_dir,
-        workers,
-    )
+    run_casa_historical_site(adapter.model; cell_id, output_dir, workers)
 
 for model in keys(REFERENCE_BINDINGS)
     historical_sites().register_historical_site_adapter!(

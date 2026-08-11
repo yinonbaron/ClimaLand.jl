@@ -5,7 +5,13 @@
 # boundaries, advances only 1901--2014, and compares the Julia results with
 # retained Fortran evidence. It never starts Fortran or a spinup stage.
 #
-# Run it from the repository root with:
+# Instantiate the simulation environment once from the repository root:
+#
+# ```sh
+# julia --project=.buildkite -e 'using Pkg; Pkg.instantiate()'
+# ```
+#
+# Then run the tutorial with:
 #
 # ```sh
 # julia --threads=1 --project=.buildkite \
@@ -47,7 +53,11 @@ function historical_site_api()
     if !isdefined(@__MODULE__, :TestbedHistoricalSiteComparison)
         include(joinpath(TESTBED_DIRECTORY, "historical_site_entrypoint.jl"))
     end
-    return getfield(@__MODULE__, :TestbedHistoricalSiteComparison)
+    return Base.invokelatest(
+        getfield,
+        @__MODULE__,
+        :TestbedHistoricalSiteComparison,
+    )
 end
 
 function run_models(
@@ -57,16 +67,21 @@ function run_models(
     runner = nothing,
 )
     mkpath(output_directory)
-    active_runner = isnothing(runner) ?
-                    historical_site_api().run_historical_site : runner
+    active_runner = if isnothing(runner)
+        Base.invokelatest(getfield, historical_site_api(), :run_historical_site)
+    else
+        runner
+    end
     results = map(models) do model
-        result = active_runner(
+        result = Base.invokelatest(
+            active_runner,
             model;
             cell_id = CELL_ID,
             output_dir = joinpath(output_directory, lowercase(model)),
             workers,
         )
-        result.cell_id == CELL_ID || error("adapter selected the wrong cell")
+        result.cell_id == CELL_ID ||
+            error("adapter selected the wrong cell")
         result.years == YEARS ||
             error("adapter selected the wrong forcing period")
         result.stages == (:historical,) ||
@@ -130,24 +145,29 @@ function sum_daily(dataset, names)
 end
 
 function soil_carbon_names(dataset, model)
-    prefix = startswith(model, "CASA") ? "casa_soil__c_" :
-             startswith(model, "MIMICS") ? "mimics_soil__c_" :
-             "corpse_soil__"
+    prefix =
+        startswith(model, "CASA") ? "casa_soil__c_" :
+        startswith(model, "MIMICS") ? "mimics_soil__c_" : "corpse_soil__"
     names = filter(name -> startswith(name, prefix), String.(keys(dataset)))
     if model == "CORPSE"
         names = filter(names) do name
             any(
-                occursin(token, name) for token in
-                ("unprotected", "protected", "living_microbe", "c_litter_cwd")
-            ) && !occursin("original", name) && !occursin("cumulative", name)
+                    occursin(token, name) for token in (
+                        "unprotected",
+                        "protected",
+                        "living_microbe",
+                        "c_litter_cwd",
+                    )
+                ) &&
+                !occursin("original", name) &&
+                !occursin("cumulative", name)
         end
     end
     return names
 end
 
 function soil_nitrogen_names(dataset, model)
-    prefix = startswith(model, "CASA") ? "casa_soil__n_" :
-             "mimics_soil__n_"
+    prefix = startswith(model, "CASA") ? "casa_soil__n_" : "mimics_soil__n_"
     return filter(name -> startswith(name, prefix), String.(keys(dataset)))
 end
 
@@ -161,14 +181,12 @@ function diagnostic_summary(result)
             "autotrophic_respiration",
             "heterotrophic_respiration",
         )
-        nitrogen_names =
-            ("plant_nitrogen", "soil_nitrogen", "mineral_nitrogen")
-        values(series) = Float64.(
-            series isa AbstractDict ? series["values"] : series.values,
-        )
+        nitrogen_names = ("plant_nitrogen", "soil_nitrogen", "mineral_nitrogen")
+        values(series) =
+            Float64.(series isa AbstractDict ? series["values"] : series.values)
         common = Dict(
-            name => values(result.diagnostics[name]) for name in common_names if
-            haskey(result.diagnostics, name)
+            name => values(result.diagnostics[name]) for
+            name in common_names if haskey(result.diagnostics, name)
         )
         model_specific = Dict(
             name => values(series) for (name, series) in
@@ -191,23 +209,23 @@ function diagnostic_summary(result)
                 "casa_plant__c_fine_root",
             ],
         )
-        soil_carbon = sum_daily(
-            dataset,
-            soil_carbon_names(dataset, result.model),
-        )
+        soil_carbon =
+            sum_daily(dataset, soil_carbon_names(dataset, result.model))
         gpp = read_daily(dataset, "diagnostic__cgpp")
         npp = read_daily(dataset, "diagnostic__cnpp")
-        heterotrophic = let candidates = (
-                "diagnostic__cresp",
-                "diagnostic__mimics_respiration",
-                "diagnostic__corpse_respiration",
-            )
-            name = findfirst(
-                candidate -> haskey(dataset, candidate),
-                candidates,
-            )
-            isnothing(name) ? nothing : read_daily(dataset, candidates[name])
-        end
+        heterotrophic =
+            let candidates = (
+                    "diagnostic__cresp",
+                    "diagnostic__mimics_respiration",
+                    "diagnostic__corpse_respiration",
+                )
+                name = findfirst(
+                    candidate -> haskey(dataset, candidate),
+                    candidates,
+                )
+                isnothing(name) ? nothing :
+                read_daily(dataset, candidates[name])
+            end
         common = Dict{String, Any}()
         isnothing(plant_carbon) ||
             (common["plant_carbon"] = annual_mean(plant_carbon))
@@ -242,8 +260,9 @@ function diagnostic_summary(result)
                 (nitrogen["plant_nitrogen"] = annual_mean(plant_nitrogen))
             isnothing(soil_nitrogen) ||
                 (nitrogen["soil_nitrogen"] = annual_mean(soil_nitrogen))
-            mineral = startswith(result.model, "CASA") ?
-                      "casa_soil__n_mineral" : "mimics_soil__n_mineral"
+            mineral =
+                startswith(result.model, "CASA") ? "casa_soil__n_mineral" :
+                "mimics_soil__n_mineral"
             mineral_values = read_daily(dataset, mineral)
             isnothing(mineral_values) ||
                 (nitrogen["mineral_nitrogen"] = annual_mean(mineral_values))
@@ -261,16 +280,16 @@ end
 
 function comparison_rows!(rows, model, value, path = String[])
     value isa AbstractDict || return rows
-    metric_keys =
-        ("maximum_absolute_error", "atol", "rtol", "all_match")
+    metric_keys = ("maximum_absolute_error", "atol", "rtol", "all_match")
     if all(key -> haskey(value, key), metric_keys)
         push!(
             rows,
             (;
                 model,
                 comparison = join(path, "."),
-                maximum_absolute_error =
-                    Float64(value["maximum_absolute_error"]),
+                maximum_absolute_error = Float64(
+                    value["maximum_absolute_error"],
+                ),
                 atol = Float64(value["atol"]),
                 rtol = Float64(value["rtol"]),
                 passed = Bool(value["all_match"]),
@@ -317,8 +336,7 @@ end
 
 # ## Figures
 
-function plot_summaries(output_directory, results, summaries)
-    @eval import CairoMakie
+function render_summaries(output_directory, results, summaries)
     labels = Dict(
         "plant_carbon" => "Plant C (kg C m^-2)",
         "soil_carbon" => "Total soil C (kg C m^-2)",
@@ -379,9 +397,8 @@ function plot_summaries(output_directory, results, summaries)
     CairoMakie.save(pool_path, pool_figure)
 
     nitrogen_figure = CairoMakie.Figure(size = (1000, 700))
-    for (index, name) in enumerate(
-        ("plant_nitrogen", "soil_nitrogen", "mineral_nitrogen"),
-    )
+    for (index, name) in
+        enumerate(("plant_nitrogen", "soil_nitrogen", "mineral_nitrogen"),)
         axis = CairoMakie.Axis(
             nitrogen_figure[index, 1],
             xlabel = "Year",
@@ -405,16 +422,25 @@ function plot_summaries(output_directory, results, summaries)
     return (; common_path, pool_path, nitrogen_path)
 end
 
+function plot_summaries(output_directory, results, summaries)
+    @eval import CairoMakie
+    return Base.invokelatest(
+        render_summaries,
+        output_directory,
+        results,
+        summaries,
+    )
+end
+
 function parse_arguments(args)
     isempty(args) && return (;
         output_directory = abspath("historical_site_comparison_output"),
         workers = 1,
     )
-    length(args) in (2, 4) ||
-        error(
-            "usage: historical_testbed_comparison.jl " *
-            "[--output PATH] [--workers N]",
-        )
+    length(args) in (2, 4) || error(
+        "usage: historical_testbed_comparison.jl " *
+        "[--output PATH] [--workers N]",
+    )
     values = Dict{String, String}()
     for index in 1:2:length(args)
         args[index] in ("--output", "--workers") ||
@@ -441,11 +467,8 @@ function main(
 )
     execution_setup()
     options = parse_arguments(args)
-    results = run_models(
-        options.output_directory;
-        workers = options.workers,
-        runner,
-    )
+    results =
+        run_models(options.output_directory; workers = options.workers, runner)
     summaries = summarizer.(results)
     figures = plotter(options.output_directory, results, summaries)
     rows = comparison_rows(results)
@@ -472,8 +495,7 @@ end
 
 function documentation_build_preview(output_directory = pwd())
     year_index = collect(0:(length(YEARS) - 1))
-    preview_series(values, units, aggregation) =
-        (; values, units, aggregation)
+    preview_series(values, units, aggregation) = (; values, units, aggregation)
     results = map(enumerate(MODELS)) do (index, model)
         common = Dict(
             "plant_carbon" => preview_series(
@@ -510,8 +532,7 @@ function documentation_build_preview(output_directory = pwd())
             ),
         )
         if endswith(model, "CN")
-            for name in
-                ("plant_nitrogen", "soil_nitrogen", "mineral_nitrogen")
+            for name in ("plant_nitrogen", "soil_nitrogen", "mineral_nitrogen")
                 common[name] = preview_series(
                     0.02 .* index .+ 0.001 .* sin.(year_index ./ 9),
                     "kg N m-2",
@@ -541,10 +562,8 @@ function documentation_build_preview(output_directory = pwd())
     return (; figures, table)
 end
 
-is_documentation_build() = occursin(
-    joinpath("docs", "src", "generated"),
-    abspath(@__DIR__),
-)
+is_documentation_build() =
+    occursin(joinpath("docs", "src", "generated"), abspath(@__DIR__))
 
 end
 
