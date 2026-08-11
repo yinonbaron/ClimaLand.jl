@@ -16,9 +16,13 @@ For every site, `run_real_campaign.jl`:
    the checked Stage C tolerance contract; and
 6. packs and hashes the site before starting the next one.
 
-The campaign configuration must set `contract_version = "stage_c_v1"` and
-`stop_on_failure = true`. All site workspaces, TARs, and receipts must remain
-outside the repository. Run the campaign from the repository root with:
+The campaign configuration must set `contract_version = "stage_c_v1"`,
+`stop_on_failure = true`, and an explicit `policy_inventory_path` naming the
+tracked `all_sites/site_policy_inventory.toml` in the configured clean
+checkout. Before creating either output root, the producer validates the
+inventory's 59-site policy metadata and requires its byte SHA-256 to equal the
+plan's `policy_inventory_sha256`. All site workspaces, TARs, and receipts must
+remain outside the repository. Run the campaign from the repository root with:
 
 ```sh
 julia --project=.buildkite --startup-file=no \

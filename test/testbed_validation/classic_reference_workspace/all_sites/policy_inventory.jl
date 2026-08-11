@@ -2,7 +2,8 @@ module ClassicSitePolicyInventory
 
 using TOML
 
-export CLASSIC_BENCHMARK_SITES, validate_policy_inventory
+export CLASSIC_BENCHMARK_SITES,
+    validate_plan_policy_binding, validate_policy_inventory
 
 const CLASSIC_BENCHMARK_SITES = (
     "AU-Tum",
@@ -102,7 +103,10 @@ An entry can be approved only with CC BY 4.0 policy, complete attribution, and
 a complete source-product and transformation chain.
 """
 function validate_policy_inventory(path)
-    inventory = TOML.parsefile(path)
+    return validate_policy_inventory(TOML.parsefile(path))
+end
+
+function validate_policy_inventory(inventory::AbstractDict)
     require_keys(
         inventory,
         ("schema_version", "expected_site_count", "artifact_policy", "site"),
@@ -182,6 +186,28 @@ function validate_policy_inventory(path)
         throw(ArgumentError("site inventory contains duplicate names"))
 
     return (site_count = length(names), source_category_counts = counts)
+end
+
+"""
+    validate_plan_policy_binding(plan, inventory)
+
+Validate exact per-site policy metadata copied from `inventory` into `plan`.
+"""
+function validate_plan_policy_binding(plan, inventory)
+    report = validate_policy_inventory(inventory)
+    plan_sites = get(plan, "site", Any[])
+    inventory_sites = inventory["site"]
+    length(plan_sites) == length(inventory_sites) ||
+        throw(ArgumentError("plan policy metadata differs"))
+    for (plan_site, inventory_site) in zip(plan_sites, inventory_sites)
+        all(
+            get(plan_site, key, nothing) == inventory_site[key] for
+            key in REQUIRED_SITE_KEYS
+        ) || throw(ArgumentError("plan policy metadata differs"))
+        get(plan_site, "artifact_policy", nothing) == "external_only" ||
+            throw(ArgumentError("plan policy metadata differs"))
+    end
+    return report
 end
 
 end

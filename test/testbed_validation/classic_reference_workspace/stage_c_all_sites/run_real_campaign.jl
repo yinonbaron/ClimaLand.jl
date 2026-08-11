@@ -13,6 +13,9 @@ end
 if !isdefined(Main, :ClassicSiteExecution)
     Base.include(Main, joinpath(ALL_SITES_DIRECTORY, "site_execution.jl"))
 end
+if !isdefined(Main, :ClassicSitePolicyInventory)
+    Base.include(Main, joinpath(ALL_SITES_DIRECTORY, "policy_inventory.jl"))
+end
 if !isdefined(Main, :ClassicStageCRealSiteCapture)
     Base.include(
         Main,
@@ -92,6 +95,59 @@ function stage_c_required_string(config, key)
     value isa AbstractString && !isempty(value) ||
         throw(ArgumentError("Stage C campaign configuration lacks $key"))
     return value
+end
+
+function stage_c_verify_tracked_policy(repository_root, policy_path)
+    relative_path = relpath(realpath(policy_path), realpath(repository_root))
+    separator = string(Base.Filesystem.path_separator)
+    (relative_path == ".." || startswith(relative_path, ".." * separator)) &&
+        throw(ArgumentError("Stage C policy inventory is not tracked"))
+    try
+        stage_c_git_output(
+            repository_root,
+            "ls-files",
+            "--error-unmatch",
+            "--",
+            relative_path,
+        )
+    catch error
+        error isa ArgumentError || rethrow()
+        throw(ArgumentError("Stage C policy inventory is not tracked"))
+    end
+    return relative_path
+end
+
+function stage_c_verify_policy_binding(config)
+    policy_path = stage_c_required_string(config, "policy_inventory_path")
+    isfile(policy_path) && !islink(policy_path) ||
+        throw(ArgumentError("Stage C policy inventory is unsafe"))
+    stage_c_verify_tracked_policy(
+        stage_c_required_string(config, "repository_root"),
+        policy_path,
+    )
+    plan_path = stage_c_required_string(config, "plan_path")
+    isfile(plan_path) && !islink(plan_path) ||
+        throw(ArgumentError("Stage C extraction plan is unsafe"))
+    policy_bytes = read(policy_path)
+    isempty(policy_bytes) &&
+        throw(ArgumentError("Stage C policy inventory is empty"))
+    plan_bytes = read(plan_path)
+    isempty(plan_bytes) &&
+        throw(ArgumentError("Stage C extraction plan is empty"))
+    policy_sha256 = bytes2hex(SHA.sha256(policy_bytes))
+    policy = TOML.parse(String(policy_bytes))
+    plan = TOML.parse(String(plan_bytes))
+    plan_policy_sha256 = get(plan, "policy_inventory_sha256", nothing)
+    plan_policy_sha256 == policy_sha256 || throw(
+        ArgumentError(
+            "Stage C policy inventory SHA-256 differs: plan=$plan_policy_sha256 policy=$policy_sha256",
+        ),
+    )
+    report = Main.ClassicSitePolicyInventory.validate_plan_policy_binding(
+        plan,
+        policy,
+    )
+    return (; path = abspath(policy_path), sha256 = policy_sha256, report)
 end
 
 function stage_c_execution_config(config, site)
@@ -199,6 +255,7 @@ function stage_c_campaign_main(args)
     get(config, "stop_on_failure", nothing) === true ||
         throw(ArgumentError("Stage C campaign must stop on first failure"))
     producer_repository_commit = stage_c_verify_producer_checkout(config)
+    stage_c_verify_policy_binding(config)
     result = Main.ClassicAllSitesExtraction.run_extraction_plan(
         stage_c_required_string(config, "plan_path"),
         stage_c_required_string(config, "work_root"),
