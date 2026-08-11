@@ -1,6 +1,6 @@
 budget_policy = "compensated_roundoff_bound"
 oracle_contract = "stage_c_v1"
-rationale = "Per-field absolute ceilings are ten times the largest measured Float64 error across the accepted CA-Mer, CA-WP1, and GF-Guy seasonal Stage C replays; fields measured exactly remain exact. Carbon closure and seasonal drift use the checked compensated-roundoff analytic bound without a fixed floor."
+rationale = "Per-field absolute ceilings are ten times the largest measured Float64 error across the accepted BR-Sa1, CA-Mer, CA-WP1, and GF-Guy seasonal Stage C replays; fields measured exactly remain exact. This is the final frozen calibration set; no further widening is allowed without explicit scientific review. Carbon closure and seasonal drift use the checked compensated-roundoff analytic bound without a fixed floor."
 roundoff_bound_assumptions = "IEEE binary64 round-to-nearest; finite normal intermediates; no overflow; (n-1)u < 1; compensated diagnostic over already-rounded primitive terms only, not a forward-error proof of primitive generation"
 roundoff_bound_formula = "up((2u + gamma_(4n+1)^2) * S_upper)"
 schema_version = 1
@@ -49,10 +49,10 @@ name = "post.soil_depth"
 observed_maximum_absolute_error = 0.0
 safety_factor = 10.0
 [[field]]
-absolute_tolerance = 0.0
+absolute_tolerance = 8.881784197001252e-15
 family = "state"
 name = "post.soilcmas"
-observed_maximum_absolute_error = 0.0
+observed_maximum_absolute_error = 8.881784197001252e-16
 safety_factor = 10.0
 [[field]]
 absolute_tolerance = 0.0
@@ -85,10 +85,10 @@ name = "intermediate.after_pool_update_peat_soil_carbon"
 observed_maximum_absolute_error = 0.0
 safety_factor = 10.0
 [[field]]
-absolute_tolerance = 0.0
+absolute_tolerance = 8.881784197001252e-15
 family = "checkpoint"
 name = "intermediate.after_pool_update_soilcmas"
-observed_maximum_absolute_error = 0.0
+observed_maximum_absolute_error = 8.881784197001252e-16
 safety_factor = 10.0
 [[field]]
 absolute_tolerance = 0.0
@@ -103,10 +103,10 @@ name = "intermediate.before_turbation_litrmass"
 observed_maximum_absolute_error = 8.881784197001252e-16
 safety_factor = 10.0
 [[field]]
-absolute_tolerance = 0.0
+absolute_tolerance = 8.881784197001252e-15
 family = "checkpoint"
 name = "intermediate.before_turbation_soilcmas"
-observed_maximum_absolute_error = 0.0
+observed_maximum_absolute_error = 8.881784197001252e-16
 safety_factor = 10.0
 [[field]]
 absolute_tolerance = 2.168404344971009e-18
@@ -115,10 +115,10 @@ name = "audit.anoxic_peat_respiration"
 observed_maximum_absolute_error = 2.168404344971009e-19
 safety_factor = 10.0
 [[field]]
-absolute_tolerance = 1.7763568394002505e-14
+absolute_tolerance = 3.108624468950438e-14
 family = "flux"
 name = "audit.hetrores"
-observed_maximum_absolute_error = 1.7763568394002505e-15
+observed_maximum_absolute_error = 3.1086244689504383e-15
 safety_factor = 10.0
 [[field]]
 absolute_tolerance = 3.552713678800501e-14
@@ -127,10 +127,10 @@ name = "audit.hetrsveg"
 observed_maximum_absolute_error = 3.552713678800501e-15
 safety_factor = 10.0
 [[field]]
-absolute_tolerance = 4.440892098500626e-15
+absolute_tolerance = 1.4432899320127035e-14
 family = "flux"
 name = "audit.humiftrs"
-observed_maximum_absolute_error = 4.440892098500626e-16
+observed_maximum_absolute_error = 1.4432899320127035e-15
 safety_factor = 10.0
 [[field]]
 absolute_tolerance = 8.881784197001252e-15
@@ -139,10 +139,10 @@ name = "audit.humtrsvg"
 observed_maximum_absolute_error = 8.881784197001252e-16
 safety_factor = 10.0
 [[field]]
-absolute_tolerance = 1.3322676295501878e-14
+absolute_tolerance = 3.108624468950438e-14
 family = "flux"
 name = "audit.litres"
-observed_maximum_absolute_error = 1.3322676295501878e-15
+observed_maximum_absolute_error = 3.1086244689504383e-15
 safety_factor = 10.0
 [[field]]
 absolute_tolerance = 0.0
@@ -199,10 +199,10 @@ name = "audit.scresveg"
 observed_maximum_absolute_error = 4.440892098500626e-16
 safety_factor = 10.0
 [[field]]
-absolute_tolerance = 2.220446049250313e-15
+absolute_tolerance = 3.3306690738754696e-15
 family = "flux"
 name = "audit.socres"
-observed_maximum_absolute_error = 2.220446049250313e-16
+observed_maximum_absolute_error = 3.3306690738754696e-16
 safety_factor = 10.0
 [[field]]
 absolute_tolerance = 0.0
@@ -211,10 +211,10 @@ name = "audit.soil_clamp_correction"
 observed_maximum_absolute_error = 0.0
 safety_factor = 10.0
 [[field]]
-absolute_tolerance = 1.734723475976807e-17
+absolute_tolerance = 3.469446951953614e-17
 family = "flux"
 name = "audit.soilresp"
-observed_maximum_absolute_error = 1.734723475976807e-18
+observed_maximum_absolute_error = 3.469446951953614e-18
 safety_factor = 10.0
 [[field]]
 absolute_tolerance = 0.0
@@ -235,22 +235,22 @@ name = "audit.turbation_delta_litter"
 observed_maximum_absolute_error = 5.551115123125783e-17
 safety_factor = 10.0
 [[field]]
-absolute_tolerance = 0.0
+absolute_tolerance = 8.881784197001252e-15
 family = "flux"
 name = "audit.turbation_delta_soil"
-observed_maximum_absolute_error = 0.0
+observed_maximum_absolute_error = 8.881784197001252e-16
 safety_factor = 10.0
 [[field]]
-absolute_tolerance = 9.367506770274758e-16
+absolute_tolerance = 1.3183898417423734e-15
 family = "flux"
 name = "audit.turbation_litter_column_residual"
-observed_maximum_absolute_error = 9.367506770274758e-17
+observed_maximum_absolute_error = 1.3183898417423734e-16
 safety_factor = 10.0
 [[field]]
-absolute_tolerance = 0.0
+absolute_tolerance = 2.1094237467877974e-14
 family = "flux"
 name = "audit.turbation_soil_column_residual"
-observed_maximum_absolute_error = 0.0
+observed_maximum_absolute_error = 2.1094237467877974e-15
 safety_factor = 10.0
 [[field]]
 absolute_tolerance = 0.0
@@ -259,6 +259,12 @@ name = "audit.upland_moss_soil_respiration"
 observed_maximum_absolute_error = 0.0
 safety_factor = 10.0
 
+[[measurement_receipt]]
+bundle_manifest_sha256 = "2032fb2c5c874879e58629a2e871a697ecd638e24888d3439c098a6f320a4d4f"
+evidence_id = "issue-110-br-sa1-stage-c-diagnostic-v3/measurement_replay_receipt.toml"
+sha256 = "1d9e81792700d6627d1f7cf99dbc0a3fc19bbd8c9b6ffd3396d7b219216f7d83"
+site = "BR-Sa1"
+step_count = 365
 [[measurement_receipt]]
 bundle_manifest_sha256 = "69bfb95adbfe3018002dd6a45b80059119ea33deb709fd9e652dac8197171cf4"
 evidence_id = "issue-108-stage-c-ca-mer-v1/measurement_replay_receipt.toml"

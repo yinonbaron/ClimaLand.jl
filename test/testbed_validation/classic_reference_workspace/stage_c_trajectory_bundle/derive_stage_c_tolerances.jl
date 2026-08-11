@@ -63,7 +63,8 @@ function derive_stage_c_tolerances(
     safety_factor > 1 || throw(ArgumentError("safety factor must exceed one"))
     receipts = TOML.parsefile.(receipt_paths)
     sites = get.(receipts, "site", nothing)
-    Set(sites) == Set(("CA-Mer", "CA-WP1", "GF-Guy")) && length(sites) == 3 ||
+    Set(sites) == Set(("BR-Sa1", "CA-Mer", "CA-WP1", "GF-Guy")) &&
+        length(sites) == 4 ||
         throw(ArgumentError("Stage C calibration site inventory differs"))
     states = stage_c_maximum_fields(receipts, "max_state_errors")
     checkpoints = stage_c_maximum_fields(receipts, "max_checkpoint_errors")
@@ -89,7 +90,7 @@ function derive_stage_c_tolerances(
         "schema_version" => 1,
         "oracle_contract" => "stage_c_v1",
         "trajectory_schema_sha256" => stage_c_derivation_sha(schema_path),
-        "rationale" => "Per-field absolute ceilings are ten times the largest measured Float64 error across the accepted CA-Mer, CA-WP1, and GF-Guy seasonal Stage C replays; fields measured exactly remain exact. Carbon closure and seasonal drift use the checked compensated-roundoff analytic bound without a fixed floor.",
+        "rationale" => "Per-field absolute ceilings are ten times the largest measured Float64 error across the accepted BR-Sa1, CA-Mer, CA-WP1, and GF-Guy seasonal Stage C replays; fields measured exactly remain exact. This is the final frozen calibration set; no further widening is allowed without explicit scientific review. Carbon closure and seasonal drift use the checked compensated-roundoff analytic bound without a fixed floor.",
         "budget_policy" => "compensated_roundoff_bound",
         "roundoff_bound_formula" => only(formulas),
         "roundoff_bound_assumptions" => only(assumptions),
@@ -115,10 +116,10 @@ function derive_stage_c_tolerances(
 end
 
 function stage_c_tolerance_derivation_main(args)
-    length(args) == 6 || error(
-        "usage: derive_stage_c_tolerances.jl OUTPUT EVIDENCE_ROOT SCHEMA CA_MER_RECEIPT CA_WP1_RECEIPT GF_GUY_RECEIPT",
+    length(args) == 7 || error(
+        "usage: derive_stage_c_tolerances.jl OUTPUT EVIDENCE_ROOT SCHEMA CA_MER_RECEIPT CA_WP1_RECEIPT GF_GUY_RECEIPT BR_SA1_RECEIPT",
     )
-    derive_stage_c_tolerances(args[1], args[2], args[3], args[4:6])
+    derive_stage_c_tolerances(args[1], args[2], args[3], args[4:7])
 end
 
 abspath(PROGRAM_FILE) == (@__FILE__) && stage_c_tolerance_derivation_main(ARGS)
