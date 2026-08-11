@@ -131,6 +131,8 @@ function synthetic_stage_c_contract(directory, schema_path)
     end
     schema = TOML.parsefile(schema_path)
     fields = stage_c_contract_fields(schema)
+    stage_b_candidates =
+        Main.ClassicStageCToleranceContract.stage_b_tolerance_candidates()
     records = Dict{String, Any}[]
     for (family, names, observed) in (
         ("state", fields.state, 5.0e-15),
@@ -140,13 +142,35 @@ function synthetic_stage_c_contract(directory, schema_path)
         append!(
             records,
             [
-                Dict(
-                    "family" => family,
-                    "name" => name,
-                    "observed_maximum_absolute_error" => observed,
-                    "safety_factor" => 10.0,
-                    "absolute_tolerance" => 10 * observed,
-                ) for name in sort!(collect(names))
+                if haskey(stage_b_candidates, name)
+                    stage_b = stage_b_candidates[name]
+                    Dict(
+                        "family" => family,
+                        "name" => name,
+                        "observed_maximum_absolute_error" => observed,
+                        "safety_factor" => 10.0,
+                        "stage_b_field" => stage_b.stage_b_field,
+                        "stage_c_calibration_absolute_tolerance" =>
+                            10 * observed,
+                        "stage_b_absolute_tolerance" =>
+                            stage_b.absolute_tolerance,
+                        "selected_tolerance_source" =>
+                            Main.ClassicStageCToleranceContract.selected_tolerance_source(
+                                10 * observed,
+                                stage_b.absolute_tolerance,
+                            ),
+                        "absolute_tolerance" =>
+                            max(10 * observed, stage_b.absolute_tolerance),
+                    )
+                else
+                    Dict(
+                        "family" => family,
+                        "name" => name,
+                        "observed_maximum_absolute_error" => observed,
+                        "safety_factor" => 10.0,
+                        "absolute_tolerance" => 10 * observed,
+                    )
+                end for name in sort!(collect(names))
             ],
         )
     end
@@ -154,6 +178,8 @@ function synthetic_stage_c_contract(directory, schema_path)
         "schema_version" => 1,
         "oracle_contract" => "stage_c_v1",
         "trajectory_schema_sha256" => stage_c_contract_sha(schema_path),
+        "stage_b_tolerance_contract_sha256" => "855799de948f87ee10e95dc1a90065e844095f69cfc12868816025b70ca56018",
+        "stage_b_acceptance_report_sha256" => "e2144f9e4596087c1c326f17026cdb99aec6fbf40e5e9091c9b630134ed2aec5",
         "rationale" => "Synthetic four-site Stage C tolerance contract.",
         "budget_policy" => "compensated_roundoff_bound",
         "roundoff_bound_formula" => "up((2u + gamma_(4n+1)^2) * S_upper)",
@@ -229,13 +255,12 @@ end
         )
         @test length(changed) == 11
         for (name, (family, observed, tolerance)) in changed
-            @test fields[name] == Dict(
-                "family" => family,
-                "observed_maximum_absolute_error" => observed,
-                "safety_factor" => 10.0,
-                "name" => name,
-                "absolute_tolerance" => tolerance,
-            )
+            @test fields[name]["family"] == family
+            @test fields[name]["observed_maximum_absolute_error"] == observed
+            @test fields[name]["safety_factor"] == 10.0
+            @test fields[name]["name"] == name
+            @test fields[name]["stage_c_calibration_absolute_tolerance"] ==
+                  tolerance
         end
         @test fields["audit.total_soil_respired_step"] == Dict(
             "family" => "flux",
@@ -244,21 +269,71 @@ end
             "name" => "audit.total_soil_respired_step",
             "absolute_tolerance" => 3.2526065174565133e-18,
         )
-        @test fields["audit.turbation_delta_litter"] == Dict(
-            "family" => "flux",
-            "observed_maximum_absolute_error" => 5.551115123125783e-17,
-            "safety_factor" => 10.0,
-            "name" => "audit.turbation_delta_litter",
-            "absolute_tolerance" => 5.551115123125783e-16,
-        )
-        @test fields["audit.turbation_litter_column_residual"] == Dict(
-            "family" => "flux",
-            "observed_maximum_absolute_error" => 1.3183898417423734e-16,
-            "safety_factor" => 10.0,
-            "name" => "audit.turbation_litter_column_residual",
-            "absolute_tolerance" => 1.3183898417423734e-15,
-        )
+        @test fields["audit.turbation_delta_litter"]["stage_c_calibration_absolute_tolerance"] ==
+              5.551115123125783e-16
+        @test fields["audit.turbation_litter_column_residual"]["stage_c_calibration_absolute_tolerance"] ==
+              1.3183898417423734e-15
     end
+end
+
+@testset "checked Stage C tolerances inherit accepted Stage B ceilings" begin
+    contract = TOML.parsefile(joinpath(@__DIR__, "tolerances.toml"))
+    @test contract["stage_b_tolerance_contract_sha256"] ==
+          "855799de948f87ee10e95dc1a90065e844095f69cfc12868816025b70ca56018"
+    @test contract["stage_b_acceptance_report_sha256"] ==
+          "e2144f9e4596087c1c326f17026cdb99aec6fbf40e5e9091c9b630134ed2aec5"
+    inherited =
+        filter(field -> haskey(field, "stage_b_field"), contract["field"])
+    @test length(inherited) == 21
+    @test count(
+        field -> field["selected_tolerance_source"] == "accepted_stage_b",
+        inherited,
+    ) == 7
+    raised = Dict(
+        field["name"] => (
+            field["stage_c_calibration_absolute_tolerance"],
+            field["stage_b_absolute_tolerance"],
+            field["absolute_tolerance"],
+        ) for field in inherited if field["stage_b_absolute_tolerance"] >
+        field["stage_c_calibration_absolute_tolerance"]
+    )
+    @test raised == Dict(
+        "intermediate.after_pool_update_litrmass" => (
+            8.881784197001252e-15,
+            3.164135620181696e-14,
+            3.164135620181696e-14,
+        ),
+        "intermediate.before_turbation_litrmass" => (
+            8.881784197001252e-15,
+            3.164135620181696e-14,
+            3.164135620181696e-14,
+        ),
+        "post.litrmass" => (
+            8.881784197001252e-15,
+            3.164135620181696e-14,
+            3.164135620181696e-14,
+        ),
+        "audit.hetrsveg" => (
+            3.552713678800501e-14,
+            9.769962616701378e-14,
+            9.769962616701378e-14,
+        ),
+        "audit.ltresveg" => (
+            2.6645352591003757e-14,
+            3.441691376337985e-14,
+            3.441691376337985e-14,
+        ),
+        "audit.turbation_delta_litter" => (
+            5.551115123125783e-16,
+            3.0531133177191805e-15,
+            3.0531133177191805e-15,
+        ),
+        "audit.turbation_litter_column_residual" => (
+            1.3183898417423734e-15,
+            8.049116928532385e-15,
+            8.049116928532385e-15,
+        ),
+    )
 end
 
 @testset "Stage C calibration documentation binds the final four-site contract" begin
@@ -280,9 +355,18 @@ end
         readme,
     )
     @test occursin(
-        "810c1a53f38aac6b2c732a2f36ef089b807a5818e66a4d41129c97faef42ee45",
+        "9f972382dae6fd2c94514351f180f460c8dc5b8147d4ec19410d3d33e785a2ea",
         readme,
     )
+    @test occursin(
+        "855799de948f87ee10e95dc1a90065e844095f69cfc12868816025b70ca56018",
+        readme,
+    )
+    @test occursin(
+        "e2144f9e4596087c1c326f17026cdb99aec6fbf40e5e9091c9b630134ed2aec5",
+        readme,
+    )
+    @test occursin("Exactly seven", readme)
     @test occursin(r"final frozen calibration set", readme)
     @test occursin(r"no further widening.*explicit scientific review"s, readme)
 end
@@ -339,6 +423,98 @@ end
             @test length(loaded.checkpoint) == 8
             @test length(loaded.flux) == 25
             @test loaded.sha256 == stage_c_contract_sha(contract_path)
+        end
+    end
+end
+
+@testset "Stage C tolerance inheritance fails closed" begin
+    if isdefined(Main, :ClassicStageCToleranceContract)
+        contract_module = Main.ClassicStageCToleranceContract
+        schema_path = joinpath(@__DIR__, "schema.toml")
+        mktempdir() do directory
+            contract_path = synthetic_stage_c_contract(directory, schema_path)
+            source = TOML.parsefile(contract_path)
+
+            missing_authority = deepcopy(source)
+            delete!(missing_authority, "stage_b_acceptance_report_sha256")
+            write_stage_c_contract_toml(contract_path, missing_authority)
+            @test_throws ArgumentError contract_module.load_stage_c_tolerance_contract(
+                contract_path,
+                schema_path;
+                evidence_root = directory,
+            )
+
+            wrong_authority = deepcopy(source)
+            wrong_authority["stage_b_acceptance_report_sha256"] =
+                repeat("f", 64)
+            write_stage_c_contract_toml(contract_path, wrong_authority)
+            @test_throws ArgumentError contract_module.load_stage_c_tolerance_contract(
+                contract_path,
+                schema_path;
+                evidence_root = directory,
+            )
+
+            wrong_contract_hash = deepcopy(source)
+            wrong_contract_hash["stage_b_tolerance_contract_sha256"] =
+                repeat("f", 64)
+            write_stage_c_contract_toml(contract_path, wrong_contract_hash)
+            @test_throws ArgumentError contract_module.load_stage_c_tolerance_contract(
+                contract_path,
+                schema_path;
+                evidence_root = directory,
+            )
+
+            wrong_stage_b_path = joinpath(directory, "wrong-stage-b.toml")
+            write_stage_c_contract_toml(wrong_stage_b_path, Dict("field" => []))
+            write_stage_c_contract_toml(contract_path, source)
+            @test_throws ArgumentError contract_module.load_stage_c_tolerance_contract(
+                contract_path,
+                schema_path;
+                evidence_root = directory,
+                stage_b_tolerance_path = wrong_stage_b_path,
+            )
+
+            inherited = only(
+                field for
+                field in source["field"] if field["name"] == "post.litrmass"
+            )
+            delete!(inherited, "stage_b_field")
+            write_stage_c_contract_toml(contract_path, source)
+            @test_throws ArgumentError contract_module.load_stage_c_tolerance_contract(
+                contract_path,
+                schema_path;
+                evidence_root = directory,
+            )
+
+            wrong_mapping_directory = joinpath(directory, "wrong-mapping")
+            mkpath(wrong_mapping_directory)
+            wrong_mapping = TOML.parsefile(
+                synthetic_stage_c_contract(
+                    wrong_mapping_directory,
+                    schema_path,
+                ),
+            )
+            inherited = only(
+                field for field in wrong_mapping["field"] if
+                field["name"] == "post.litrmass"
+            )
+            inherited["stage_b_field"] = "reference.post_soilcmas"
+            wrong_mapping_path = joinpath(directory, "wrong-mapping.toml")
+            write_stage_c_contract_toml(wrong_mapping_path, wrong_mapping)
+            @test_throws ArgumentError contract_module.load_stage_c_tolerance_contract(
+                wrong_mapping_path,
+                schema_path;
+                evidence_root = wrong_mapping_directory,
+            )
+
+            inherited["stage_b_field"] = "reference.post_litrmass"
+            inherited["selected_tolerance_source"] = "accepted_stage_b"
+            write_stage_c_contract_toml(wrong_mapping_path, wrong_mapping)
+            @test_throws ArgumentError contract_module.load_stage_c_tolerance_contract(
+                wrong_mapping_path,
+                schema_path;
+                evidence_root = wrong_mapping_directory,
+            )
         end
     end
 end

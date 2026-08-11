@@ -11,6 +11,19 @@ const REQUIRED_SITES =
 const REQUIRED_CONTRACT = "stage_c_v1"
 const REQUIRED_BUDGET_POLICY = "compensated_roundoff_bound"
 const REQUIRED_ROUNDOFF_FORMULA = "up((2u + gamma_(4n+1)^2) * S_upper)"
+const REQUIRED_STAGE_B_TOLERANCE_SHA256 = "855799de948f87ee10e95dc1a90065e844095f69cfc12868816025b70ca56018"
+const REQUIRED_STAGE_B_ACCEPTANCE_SHA256 = "e2144f9e4596087c1c326f17026cdb99aec6fbf40e5e9091c9b630134ed2aec5"
+const CHECKED_STAGE_B_TOLERANCE_PATH = normpath(
+    joinpath(@__DIR__, "..", "process_stress_matrix", "tolerances.toml"),
+)
+const STAGE_B_STATE_MAPPING = Dict(
+    "reference.after_pool_update_litrmass" => "intermediate.after_pool_update_litrmass",
+    "reference.after_pool_update_soilcmas" => "intermediate.after_pool_update_soilcmas",
+    "reference.before_turbation_litrmass" => "intermediate.before_turbation_litrmass",
+    "reference.before_turbation_soilcmas" => "intermediate.before_turbation_soilcmas",
+    "reference.post_litrmass" => "post.litrmass",
+    "reference.post_soilcmas" => "post.soilcmas",
+)
 const REQUIRED_STATE_FIELDS = Set((
     "post.litrmass",
     "post.soilcmas",
@@ -239,10 +252,58 @@ function measured_maxima(receipts, fields)
     )
 end
 
+function stage_b_tolerance_candidates(path = CHECKED_STAGE_B_TOLERANCE_PATH)
+    path = required_regular_file(path, "checked Stage B tolerance contract")
+    sha256_file(path) == REQUIRED_STAGE_B_TOLERANCE_SHA256 || throw(
+        ArgumentError("checked Stage B tolerance contract SHA-256 differs"),
+    )
+    contract = TOML.parsefile(path)
+    get(contract, "schema_version", nothing) == 1 ||
+        throw(ArgumentError("unsupported Stage B tolerance contract"))
+    get(contract, "oracle_contract", nothing) == "stage_b_v5" ||
+        throw(ArgumentError("Stage B tolerance authority differs"))
+    records = get(contract, "field", nothing)
+    records isa AbstractVector ||
+        throw(ArgumentError("Stage B tolerance fields are missing"))
+    candidates = Dict{String, NamedTuple}()
+    for record in records
+        family = get(record, "family", nothing)
+        family in ("state", "flux") || continue
+        stage_b_field = get(record, "name", nothing)
+        stage_b_field isa AbstractString ||
+            throw(ArgumentError("Stage B tolerance field name is invalid"))
+        stage_c_field =
+            family == "state" ?
+            get(STAGE_B_STATE_MAPPING, stage_b_field, nothing) : stage_b_field
+        stage_c_field isa AbstractString ||
+            throw(ArgumentError("Stage B state tolerance mapping differs"))
+        tolerance = get(record, "absolute_tolerance", nothing)
+        tolerance isa Real && isfinite(tolerance) && tolerance >= 0 ||
+            throw(ArgumentError("$stage_b_field Stage B tolerance is invalid"))
+        haskey(candidates, stage_c_field) && throw(
+            ArgumentError("Stage B tolerance mapping contains duplicates"),
+        )
+        candidates[stage_c_field] = (;
+            stage_b_field = String(stage_b_field),
+            absolute_tolerance = Float64(tolerance),
+        )
+    end
+    length(candidates) == 21 ||
+        throw(ArgumentError("Stage B inherited tolerance inventory differs"))
+    return candidates
+end
+
+function selected_tolerance_source(stage_c_ceiling, stage_b_ceiling)
+    return stage_b_ceiling > stage_c_ceiling ? "accepted_stage_b" :
+           stage_c_ceiling > stage_b_ceiling ? "four_site_stage_c_calibration" :
+           "equal_stage_b_and_stage_c"
+end
+
 function load_stage_c_tolerance_contract(
     path,
     schema_path;
     evidence_root = nothing,
+    stage_b_tolerance_path = CHECKED_STAGE_B_TOLERANCE_PATH,
 )
     path = required_regular_file(path, "Stage C tolerance contract")
     schema_path =
@@ -258,6 +319,13 @@ function load_stage_c_tolerance_contract(
         throw(ArgumentError("tolerances are not bound to Stage C v1"))
     get(contract, "trajectory_schema_sha256", nothing) == schema_sha ||
         throw(ArgumentError("tolerance trajectory schema SHA-256 differs"))
+    get(contract, "stage_b_tolerance_contract_sha256", nothing) ==
+    REQUIRED_STAGE_B_TOLERANCE_SHA256 ||
+        throw(ArgumentError("Stage B tolerance contract binding differs"))
+    get(contract, "stage_b_acceptance_report_sha256", nothing) ==
+    REQUIRED_STAGE_B_ACCEPTANCE_SHA256 ||
+        throw(ArgumentError("Stage B acceptance authority binding differs"))
+    stage_b_candidates = stage_b_tolerance_candidates(stage_b_tolerance_path)
     isempty(get(contract, "rationale", "")) &&
         throw(ArgumentError("Stage C tolerance rationale is missing"))
     get(contract, "budget_policy", nothing) == REQUIRED_BUDGET_POLICY ||
@@ -333,8 +401,42 @@ function load_stage_c_tolerance_contract(
             throw(ArgumentError("$name tolerance is invalid"))
         observed == getproperty(measured, Symbol(family))[name] ||
             throw(ArgumentError("$name observed error differs from receipts"))
-        tolerance == observed * safety_factor ||
-            throw(ArgumentError("$name tolerance is not measurement-derived"))
+        calibration_tolerance = observed * safety_factor
+        if haskey(stage_b_candidates, name)
+            candidate = stage_b_candidates[name]
+            get(record, "stage_b_field", nothing) == candidate.stage_b_field ||
+                throw(ArgumentError("$name Stage B tolerance mapping differs"))
+            get(record, "stage_c_calibration_absolute_tolerance", nothing) ==
+            calibration_tolerance || throw(
+                ArgumentError("$name Stage C calibration ceiling differs"),
+            )
+            get(record, "stage_b_absolute_tolerance", nothing) ==
+            candidate.absolute_tolerance ||
+                throw(ArgumentError("$name Stage B ceiling differs"))
+            get(record, "selected_tolerance_source", nothing) ==
+            selected_tolerance_source(
+                calibration_tolerance,
+                candidate.absolute_tolerance,
+            ) || throw(ArgumentError("$name tolerance source differs"))
+            tolerance ==
+            max(calibration_tolerance, candidate.absolute_tolerance) || throw(
+                ArgumentError("$name inherited tolerance ceiling differs"),
+            )
+        else
+            any(
+                haskey(record, key) for key in (
+                    "stage_b_field",
+                    "stage_c_calibration_absolute_tolerance",
+                    "stage_b_absolute_tolerance",
+                    "selected_tolerance_source",
+                )
+            ) && throw(
+                ArgumentError("$name has unsupported Stage B inheritance"),
+            )
+            tolerance == calibration_tolerance || throw(
+                ArgumentError("$name tolerance is not measurement-derived"),
+            )
+        end
         getproperty(grouped, Symbol(family))[name] = Float64(tolerance)
     end
     return (;
