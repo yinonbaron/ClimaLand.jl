@@ -1,574 +1,190 @@
-# # Historical testbed comparison
+# # Historical coupled biogeochemistry at a Representative site
+
+# ClimaLand's testbed couples CASA vegetation to several soil
+# biogeochemistry models. This tutorial runs five coupled configurations at
+# one Representative grid cell and compares the Julia trajectories with
+# retained Fortran evidence:
 #
-# This tutorial restores five CASA-vegetation/soil-biogeochemistry
-# configurations at Representative cell 10997 from their immutable spun-up
-# boundaries, advances only 1901--2014, and compares the Julia results with
-# retained Fortran evidence. It never starts Fortran or a spinup stage.
+# - CASA-C and CASA-CN,
+# - MIMICS-C and MIMICS-CN, and
+# - CORPSE-C.
 #
-# Instantiate the simulation environment once from the repository root:
+# We use Representative cell 10997, at 8.53 degrees north and 75 degrees
+# west, with plant functional type 14. Each model starts from its immutable
+# post-spinup boundary and advances only the 1901--2014 historical period.
+# The workflow does not execute Fortran or repeat spinup.
+#
+# The focus of this tutorial is the sequence used to restore, run, compare,
+# and plot the coupled models. For artifact hashes, comparison tolerances,
+# units, and limitations, see
+# [Historical coupled-biogeochemistry comparison at cell 10997](@ref).
+
+# # Preliminary setup
+
+# From the repository root, instantiate the simulation environment once:
 #
 # ```sh
 # julia --project=.buildkite -e 'using Pkg; Pkg.instantiate()'
 # ```
 #
-# Then run the tutorial with:
+# Run this tutorial with one Julia thread because the pinned CORPSE
+# comparison is single-threaded:
 #
 # ```sh
 # julia --threads=1 --project=.buildkite \
 #   docs/src/tutorials/integrated/historical_testbed_comparison.jl
 # ```
+#
+# The support module contains artifact verification, model adapters,
+# diagnostic reductions, and plotting helpers. Keeping those details behind
+# one interface lets the tutorial show the scientific workflow directly.
 
-module HistoricalTestbedComparisonTutorial
-
-using LinearAlgebra
-using Printf
-
-const CELL_ID = 10997
-const MODELS = ("CASA-C", "CASA-CN", "MIMICS-C", "MIMICS-CN", "CORPSE")
-const YEARS = 1901:2014
 const TESTBED_DIRECTORY = normpath(
     joinpath(@__DIR__, "..", "..", "..", "..", "test", "testbed_validation"),
 )
+include(joinpath(TESTBED_DIRECTORY, "historical_site_tutorial.jl"))
+using .TestbedHistoricalSiteTutorial
 
-function configure_execution()
-    Threads.nthreads() == 1 || error(
-        "the pinned CORPSE comparison requires one Julia thread; " *
-        "rerun with --threads=1",
-    )
-    LinearAlgebra.BLAS.set_num_threads(1)
-    return nothing
-end
+const Tutorial = TestbedHistoricalSiteTutorial;
 
-# ## Load and verify the workflow
+# Building the manual uses deterministic illustrative series so that
+# documentation CI remains fast. Running this file directly uses the pinned
+# artifacts and performs all five 114-year simulations.
+documentation_build = Tutorial.is_documentation_build(@__DIR__)
+documentation_build || Tutorial.configure_execution()
+arguments = documentation_build ? String[] : ARGS
+options = Tutorial.parse_arguments(arguments)
+output_directory = documentation_build ? pwd() : options.output_directory;
+
+# # Select the site and coupled models
+
+# The site is already part of the immutable Representative scope. It was
+# chosen because all five coupled configurations are eligible there, so the
+# same forcing and vegetation type can be used for every comparison.
+
+site =
+    (; cell_id = Tutorial.CELL_ID, latitude = 8.53, longitude = -75.0, pft = 14)
+models = Tutorial.MODELS
+historical_years = Tutorial.YEARS
+site_setup = (; site, models, historical_years)
+site_setup
+
+# The restart boundary is model-specific:
 #
-# The entry point loads only the native Julia historical adapters. Those
-# adapters resolve the pinned `representative-linux-v1` artifacts, verify
-# their manifests and payload hashes, select cell 10997 from the immutable
-# Representative scope, and restore the model-specific historical boundary.
-
-function historical_site_api()
-    if isdefined(Main, :TestbedHistoricalSiteComparison)
-        return getfield(Main, :TestbedHistoricalSiteComparison)
-    end
-    if !isdefined(@__MODULE__, :TestbedHistoricalSiteComparison)
-        include(joinpath(TESTBED_DIRECTORY, "historical_site_entrypoint.jl"))
-    end
-    return Base.invokelatest(
-        getfield,
-        @__MODULE__,
-        :TestbedHistoricalSiteComparison,
-    )
-end
-
-function run_models(
-    output_directory;
-    models = MODELS,
-    workers = 1,
-    runner = nothing,
-)
-    mkpath(output_directory)
-    active_runner = if isnothing(runner)
-        Base.invokelatest(getfield, historical_site_api(), :run_historical_site)
-    else
-        runner
-    end
-    results = map(models) do model
-        result = Base.invokelatest(
-            active_runner,
-            model;
-            cell_id = CELL_ID,
-            output_dir = joinpath(output_directory, lowercase(model)),
-            workers,
-        )
-        result.cell_id == CELL_ID ||
-            error("adapter selected the wrong cell")
-        result.years == YEARS ||
-            error("adapter selected the wrong forcing period")
-        result.stages == (:historical,) ||
-            error("adapter attempted a non-historical stage")
-        get(result.provenance, "fortran_executed", true) == false ||
-            error("historical tutorial must not execute Fortran")
-        get(result.provenance, "spinup_executed", true) == false ||
-            error("historical tutorial must not execute spinup")
-        latitude = result.site.latitude
-        longitude = result.site.longitude
-        latitude_label = latitude < 0 ? "$(-latitude)°S" : "$(latitude)°N"
-        longitude_label =
-            longitude < 0 ? "$(-longitude)°W" : "$(longitude)°E"
-        println(
-            "$(result.model): site=$(result.cell_id) ",
-            "($latitude_label, $longitude_label, ",
-            "PFT $(result.site.pft)); " *
-            "boundary=$(result.initial_state_source.boundary); ",
-            "artifact=$(result.initial_state_source.artifact); ",
-            "stage=$(only(result.stages)) " *
-            "$(first(result.years))-$(last(result.years)); ",
-            "passed=$(result.passed)",
-        )
-        return result
-    end
-    return results
-end
-
-# ## Read comparable diagnostics
+# | Configuration | Restored boundary |
+# |:--|:--|
+# | CASA-C | `normal_spin` |
+# | CASA-CN | `normal_spin` |
+# | MIMICS-C | `spin` |
+# | MIMICS-CN | `spin_continuation` |
+# | CORPSE-C | `spin_continuation` |
 #
-# Pools are reduced to annual means. Daily flux rates are integrated to
-# annual totals. Plant respiration is GPP minus NPP; soil respiration uses the
-# model-specific heterotrophic-respiration diagnostic. Soil-pool totals are
-# useful across models, while individual soil pools remain model-specific.
+# Every adapter verifies the artifact manifest and payload checksum before
+# restoring its boundary. Only the `historical` stage is passed to the native
+# Julia runner.
 
-annual_mean(values) = [
-    sum(@view values[((year - 1) * 365 + 1):(year * 365)]) / 365 for
-    year in 1:length(YEARS)
+# # Run the historical simulations
+
+# `run_models` runs the configurations serially and checks that every result
+# used cell 10997, covered 1901--2014, executed only `:historical`, and did not
+# start Fortran or spinup. The documentation build follows the same result
+# interface with clearly illustrative data.
+
+results = if documentation_build
+    Tutorial.documentation_preview_results()
+else
+    Tutorial.run_models(output_directory; models, workers = options.workers)
+end;
+
+run_summary = [
+    (;
+        model = result.model,
+        boundary = result.initial_state_source.boundary,
+        years = "$(first(result.years))-$(last(result.years))",
+        stages = join(string.(result.stages), ", "),
+        status = result.passed ? "passed" : "failed",
+    ) for result in results
 ]
+run_summary
 
-annual_total(values) = [
-    sum(@view values[((year - 1) * 365 + 1):(year * 365)]) * 86400 for
-    year in 1:length(YEARS)
-]
+# # Reduce comparable diagnostics
 
-function read_daily(dataset, name)
-    haskey(dataset, name) || return nothing
-    values = vec(Float64.(Array(dataset[name][:])))
-    length(values) == length(YEARS) * 365 || return nothing
-    return values
-end
+# Pool variables are reduced to annual means, while daily flux rates are
+# integrated to annual totals. The common diagnostics are plant carbon, total
+# soil carbon, gross primary production, autotrophic respiration, and
+# heterotrophic respiration. CASA-CN and MIMICS-CN also expose plant, soil,
+# and mineral nitrogen. Individual soil pools remain model-specific.
 
-function sum_daily(dataset, names)
-    available = filter(name -> !isnothing(read_daily(dataset, name)), names)
-    isempty(available) && return nothing
-    total = zeros(length(YEARS) * 365)
-    for name in available
-        total .+= read_daily(dataset, name)
-    end
-    return total
-end
+summaries = Tutorial.diagnostic_summary.(results);
+common_diagnostics = sort!(collect(keys(first(summaries).common)))
+@show common_diagnostics
 
-function soil_carbon_names(dataset, model)
-    prefix =
-        startswith(model, "CASA") ? "casa_soil__c_" :
-        startswith(model, "MIMICS") ? "mimics_soil__c_" : "corpse_soil__"
-    names = filter(name -> startswith(name, prefix), String.(keys(dataset)))
-    if model == "CORPSE"
-        names = filter(names) do name
-            any(
-                    occursin(token, name) for token in (
-                        "unprotected",
-                        "protected",
-                        "living_microbe",
-                        "c_litter_cwd",
-                    )
-                ) &&
-                !occursin("original", name) &&
-                !occursin("cumulative", name)
-        end
-    end
-    return names
-end
+# # Compare with retained Fortran evidence
 
-function soil_nitrogen_names(dataset, model)
-    prefix = startswith(model, "CASA") ? "casa_soil__n_" : "mimics_soil__n_"
-    return filter(name -> startswith(name, prefix), String.(keys(dataset)))
-end
+# Each adapter compares the Julia output with the retained Fortran oracle and
+# applies the published absolute and relative tolerances. We retain only
+# checks whose source is fresh Fortran evidence, excluding native-Julia
+# restart checks. The detailed table keeps model-specific variable and
+# reducer names rather than treating unlike soil pools as equivalent.
+# CORPSE uses the fresh Representative evidence as authoritative; its older
+# legacy mean is informational only.
 
-function diagnostic_summary(result)
-    if result.diagnostics isa AbstractDict &&
-       haskey(result.diagnostics, "plant_carbon")
-        common_names = (
-            "plant_carbon",
-            "soil_carbon",
-            "gpp",
-            "autotrophic_respiration",
-            "heterotrophic_respiration",
-        )
-        nitrogen_names = ("plant_nitrogen", "soil_nitrogen", "mineral_nitrogen")
-        values(series) =
-            Float64.(series isa AbstractDict ? series["values"] : series.values)
-        common = Dict(
-            name => values(result.diagnostics[name]) for
-            name in common_names if haskey(result.diagnostics, name)
-        )
-        model_specific = Dict(
-            name => values(series) for (name, series) in
-            get(result.diagnostics, "model_specific", Dict{String, Any}())
-        )
-        nitrogen = Dict(
-            name => values(result.diagnostics[name]) for
-            name in nitrogen_names if haskey(result.diagnostics, name)
-        )
-        return (; common, model_specific, nitrogen)
-    end
-    @eval import NCDatasets
-    return NCDatasets.NCDataset(result.output) do dataset
-        plant_carbon = sum_daily(
-            dataset,
-            [
-                "casa_plant__c_labile",
-                "casa_plant__c_leaf",
-                "casa_plant__c_wood",
-                "casa_plant__c_fine_root",
-            ],
-        )
-        soil_carbon =
-            sum_daily(dataset, soil_carbon_names(dataset, result.model))
-        gpp = read_daily(dataset, "diagnostic__cgpp")
-        npp = read_daily(dataset, "diagnostic__cnpp")
-        heterotrophic =
-            let candidates = (
-                    "diagnostic__cresp",
-                    "diagnostic__mimics_respiration",
-                    "diagnostic__corpse_respiration",
-                )
-                name = findfirst(
-                    candidate -> haskey(dataset, candidate),
-                    candidates,
-                )
-                isnothing(name) ? nothing :
-                read_daily(dataset, candidates[name])
-            end
-        common = Dict{String, Any}()
-        isnothing(plant_carbon) ||
-            (common["plant_carbon"] = annual_mean(plant_carbon))
-        isnothing(soil_carbon) ||
-            (common["soil_carbon"] = annual_mean(soil_carbon))
-        isnothing(gpp) || (common["gpp"] = annual_total(gpp))
-        if !isnothing(gpp) && !isnothing(npp)
-            common["autotrophic_respiration"] = annual_total(gpp .- npp)
-        end
-        isnothing(heterotrophic) ||
-            (common["heterotrophic_respiration"] = annual_total(heterotrophic))
-
-        model_specific = Dict{String, Vector{Float64}}()
-        for name in first(soil_carbon_names(dataset, result.model), 6)
-            values = read_daily(dataset, name)
-            isnothing(values) || (model_specific[name] = annual_mean(values))
-        end
-
-        nitrogen = Dict{String, Vector{Float64}}()
-        if endswith(result.model, "CN")
-            plant_nitrogen = sum_daily(
-                dataset,
-                [
-                    "casa_plant__n_leaf",
-                    "casa_plant__n_wood",
-                    "casa_plant__n_fine_root",
-                ],
-            )
-            soil_nitrogen =
-                sum_daily(dataset, soil_nitrogen_names(dataset, result.model))
-            isnothing(plant_nitrogen) ||
-                (nitrogen["plant_nitrogen"] = annual_mean(plant_nitrogen))
-            isnothing(soil_nitrogen) ||
-                (nitrogen["soil_nitrogen"] = annual_mean(soil_nitrogen))
-            mineral =
-                startswith(result.model, "CASA") ? "casa_soil__n_mineral" :
-                "mimics_soil__n_mineral"
-            mineral_values = read_daily(dataset, mineral)
-            isnothing(mineral_values) ||
-                (nitrogen["mineral_nitrogen"] = annual_mean(mineral_values))
-        end
-        return (; common, model_specific, nitrogen)
-    end
-end
-
-# ## Retained Julia--Fortran evidence
-#
-# The comparison table keeps each model's own variable and reducer names. It
-# therefore reports errors side by side without treating unlike pools as
-# equivalent. The `atol` and `rtol` values come directly from the published
-# calibration policy packaged with the repository.
-
-function comparison_rows!(rows, model, value, path = String[])
-    value isa AbstractDict || return rows
-    metric_keys = ("maximum_absolute_error", "atol", "rtol", "all_match")
-    if all(key -> haskey(value, key), metric_keys)
-        push!(
-            rows,
-            (;
-                model,
-                comparison = join(path, "."),
-                maximum_absolute_error = Float64(
-                    value["maximum_absolute_error"],
-                ),
-                atol = Float64(value["atol"]),
-                rtol = Float64(value["rtol"]),
-                passed = Bool(value["all_match"]),
-            ),
-        )
-        return rows
-    end
-    for key in sort!(String.(collect(keys(value))))
-        comparison_rows!(rows, model, value[key], [path; key])
-    end
-    return rows
-end
-
-function comparison_rows(results)
-    rows = NamedTuple[]
-    for result in results
-        comparison_rows!(rows, result.model, result.comparison)
-    end
-    return rows
-end
-
-function write_comparison_table(path, rows)
-    open(path, "w") do io
-        println(
-            io,
-            "model\tcomparison\tmaximum_absolute_error\t" *
-            "atol\trtol\tpassed",
-        )
-        for row in rows
-            @printf(
-                io,
-                "%s\t%s\t%.8e\t%.8e\t%.8e\t%s\n",
-                row.model,
-                row.comparison,
-                row.maximum_absolute_error,
-                row.atol,
-                row.rtol,
-                row.passed,
-            )
-        end
-    end
-    return path
-end
-
-# ## Figures
-
-function render_summaries(output_directory, results, summaries)
-    labels = Dict(
-        "plant_carbon" => "Plant C (kg C m^-2)",
-        "soil_carbon" => "Total soil C (kg C m^-2)",
-        "gpp" => "GPP (kg C m^-2 year^-1)",
-        "autotrophic_respiration" =>
-            "Autotrophic respiration (kg C m^-2 year^-1)",
-        "heterotrophic_respiration" =>
-            "Heterotrophic respiration (kg C m^-2 year^-1)",
-    )
-    common_figure = CairoMakie.Figure(size = (1000, 900))
-    for (index, name) in enumerate((
-        "plant_carbon",
-        "soil_carbon",
-        "gpp",
-        "autotrophic_respiration",
-        "heterotrophic_respiration",
-    ))
-        axis = CairoMakie.Axis(
-            common_figure[(index - 1) ÷ 2 + 1, (index - 1) % 2 + 1],
-            xlabel = "Year",
-            ylabel = labels[name],
-        )
-        plotted = false
-        for (result, summary) in zip(results, summaries)
-            haskey(summary.common, name) || continue
-            CairoMakie.lines!(
-                axis,
-                YEARS,
-                summary.common[name];
-                label = result.model,
-            )
-            plotted = true
-        end
-        plotted && CairoMakie.axislegend(axis; position = :rb)
-    end
-    common_path = joinpath(output_directory, "common_diagnostics.png")
-    CairoMakie.save(common_path, common_figure)
-
-    pool_figure = CairoMakie.Figure(size = (1100, 900))
-    for (index, (result, summary)) in enumerate(zip(results, summaries))
-        axis = CairoMakie.Axis(
-            pool_figure[(index - 1) ÷ 2 + 1, (index - 1) % 2 + 1],
-            title = result.model,
-            xlabel = "Year",
-            ylabel = "Model-specific soil C (kg C m^-2)",
-        )
-        for (name, values) in summary.model_specific
-            CairoMakie.lines!(
-                axis,
-                YEARS,
-                values;
-                label = replace(name, "__" => "."),
-            )
-        end
-        isempty(summary.model_specific) || CairoMakie.axislegend(axis)
-    end
-    pool_path = joinpath(output_directory, "model_specific_pools.png")
-    CairoMakie.save(pool_path, pool_figure)
-
-    nitrogen_figure = CairoMakie.Figure(size = (1000, 700))
-    for (index, name) in
-        enumerate(("plant_nitrogen", "soil_nitrogen", "mineral_nitrogen"),)
-        axis = CairoMakie.Axis(
-            nitrogen_figure[index, 1],
-            xlabel = "Year",
-            ylabel = replace(name, "_" => " ") * " (kg N m^-2)",
-        )
-        plotted = false
-        for (result, summary) in zip(results, summaries)
-            haskey(summary.nitrogen, name) || continue
-            CairoMakie.lines!(
-                axis,
-                YEARS,
-                summary.nitrogen[name];
-                label = result.model,
-            )
-            plotted = true
-        end
-        plotted && CairoMakie.axislegend(axis)
-    end
-    nitrogen_path = joinpath(output_directory, "nitrogen_diagnostics.png")
-    CairoMakie.save(nitrogen_path, nitrogen_figure)
-    return (; common_path, pool_path, nitrogen_path)
-end
-
-function plot_summaries(output_directory, results, summaries)
-    @eval import CairoMakie
-    return Base.invokelatest(
-        render_summaries,
-        output_directory,
-        results,
-        summaries,
-    )
-end
-
-function parse_arguments(args)
-    isempty(args) && return (;
-        output_directory = abspath("historical_site_comparison_output"),
-        workers = 1,
-    )
-    length(args) in (2, 4) || error(
-        "usage: historical_testbed_comparison.jl " *
-        "[--output PATH] [--workers N]",
-    )
-    values = Dict{String, String}()
-    for index in 1:2:length(args)
-        args[index] in ("--output", "--workers") ||
-            error("unknown option $(args[index])")
-        values[args[index]] = args[index + 1]
-    end
-    workers = parse(Int, get(values, "--workers", "1"))
-    workers > 0 || error("workers must be positive")
-    return (;
-        output_directory = abspath(
-            get(values, "--output", "historical_site_comparison_output"),
-        ),
-        workers,
-    )
-end
-
-function main(
-    args = String[];
-    runner = nothing,
-    summarizer = diagnostic_summary,
-    plotter = plot_summaries,
-    table_writer = write_comparison_table,
-    execution_setup = configure_execution,
+comparison_rows = Tutorial.fortran_comparison_rows(results)
+agreement = Tutorial.fortran_agreement_summary(comparison_rows)
+comparison_table = Tutorial.write_comparison_table(
+    joinpath(output_directory, "julia_fortran_comparison.tsv"),
+    comparison_rows,
 )
-    execution_setup()
-    options = parse_arguments(args)
-    results =
-        run_models(options.output_directory; workers = options.workers, runner)
-    summaries = summarizer.(results)
-    figures = plotter(options.output_directory, results, summaries)
-    rows = comparison_rows(results)
-    table = table_writer(
-        joinpath(options.output_directory, "julia_fortran_comparison.tsv"),
-        rows,
-    )
-    println("Historical comparison outputs: ", options.output_directory)
-    return (; results, summaries, figures, rows, table)
-end
+all_passed = all(result.passed for result in results)
+all_fortran_checks_passed = all(result.passed for result in agreement)
+comparison_status = (;
+    all_passed,
+    all_fortran_checks_passed,
+    agreement,
+    table = comparison_table,
+)
+comparison_status
 
-# ## Documentation-build smoke preview
-#
-# Building the manual exercises the plotting and table path with deterministic
-# illustrative data, so documentation CI stays fast and never masquerades as
-# a scientific validation run. The one-command invocation above is the path
-# that restores the artifacts and executes all five 114-year simulations.
-#
-# ![Illustrative common-diagnostic rendering](common_diagnostics.png)
-#
-# ![Illustrative model-specific-pool rendering](model_specific_pools.png)
-#
-# ![Illustrative CN nitrogen rendering](nitrogen_diagnostics.png)
+# When run from the command line, print the model-by-model evidence counts and
+# stop immediately if any retained Fortran comparison fails.
 
-function documentation_build_preview(output_directory = pwd())
-    year_index = collect(0:(length(YEARS) - 1))
-    preview_series(values, units, aggregation) = (; values, units, aggregation)
-    results = map(enumerate(MODELS)) do (index, model)
-        common = Dict(
-            "plant_carbon" => preview_series(
-                1 .+ index / 4 .+ 0.05 .* sin.(year_index ./ 8),
-                "kg C m-2",
-                "annual_mean",
-            ),
-            "soil_carbon" => preview_series(
-                4 .+ index .+ 0.2 .* cos.(year_index ./ 10),
-                "kg C m-2",
-                "annual_mean",
-            ),
-            "gpp" => preview_series(
-                2 .+ index / 5 .+ 0.1 .* sin.(year_index ./ 6),
-                "kg C m-2 yr-1",
-                "annual_total",
-            ),
-            "autotrophic_respiration" => preview_series(
-                0.8 .+ index / 10 .+ 0.03 .* sin.(year_index ./ 6),
-                "kg C m-2 yr-1",
-                "annual_total",
-            ),
-            "heterotrophic_respiration" => preview_series(
-                0.7 .+ index / 12 .+ 0.02 .* cos.(year_index ./ 7),
-                "kg C m-2 yr-1",
-                "annual_total",
-            ),
-            "model_specific" => Dict(
-                "illustrative_pool" => preview_series(
-                    0.5 .+ index / 8 .+ 0.01 .* year_index,
-                    "kg C m-2",
-                    "annual_mean",
-                ),
-            ),
-        )
-        if endswith(model, "CN")
-            for name in ("plant_nitrogen", "soil_nitrogen", "mineral_nitrogen")
-                common[name] = preview_series(
-                    0.02 .* index .+ 0.001 .* sin.(year_index ./ 9),
-                    "kg N m-2",
-                    "annual_mean",
-                )
-            end
-        end
-        return (;
-            model,
-            diagnostics = common,
-            comparison = Dict(
-                "illustrative_retained_pair" => Dict(
-                    "maximum_absolute_error" => index * 1.0e-7,
-                    "atol" => 1.0e-6,
-                    "rtol" => 1.0e-5,
-                    "all_match" => true,
-                ),
-            ),
+if !documentation_build
+    for result in agreement
+        println(
+            "$(result.model): $(result.passed_checks)/$(result.checks) ",
+            "Fortran checks passed across $(result.checked_values) values",
         )
     end
-    summaries = diagnostic_summary.(results)
-    figures = plot_summaries(output_directory, results, summaries)
-    table = write_comparison_table(
-        joinpath(output_directory, "julia_fortran_comparison.tsv"),
-        comparison_rows(results),
-    )
-    return (; figures, table)
+    all_fortran_checks_passed || error("retained Fortran comparison failed")
 end
 
-is_documentation_build() =
-    occursin(joinpath("docs", "src", "generated"), abspath(@__DIR__))
+# Each comparison check represents one variable/reducer pair and can cover
+# many annual, sampled-daily, or boundary values. A translation is accepted
+# only when every checked value satisfies its model-specific tolerance. The
+# figure reports both the check count and the number of scalar values checked;
+# any failure changes the corresponding bar from green to red.
 
-end
+fortran_figure = Tutorial.plot_fortran_agreement(output_directory, agreement);
 
-if abspath(PROGRAM_FILE) == @__FILE__
-    HistoricalTestbedComparisonTutorial.main(ARGS)
-elseif HistoricalTestbedComparisonTutorial.is_documentation_build()
-    HistoricalTestbedComparisonTutorial.documentation_build_preview()
-end
+# ![](fortran_agreement.png)
+
+# # Plotting results
+
+# The first figure places common carbon pools and fluxes on comparable axes.
+# The second keeps the soil pools separated by model. The third shows the
+# nitrogen diagnostics for the two CN configurations.
+
+figures = Tutorial.plot_summaries(output_directory, results, summaries);
+
+# ![](common_diagnostics.png)
+
+# ![](model_specific_pools.png)
+
+# ![](nitrogen_diagnostics.png)
+
+# The output directory now contains the model NetCDF files, TOML comparison
+# reports, four figures, and the detailed Julia--Fortran comparison table.
+
+output_files =
+    (; directory = output_directory, figures, fortran_figure, comparison_table)
+output_files

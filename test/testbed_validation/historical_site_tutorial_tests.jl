@@ -1,19 +1,10 @@
 using Test
 
-include(
-    joinpath(
-        @__DIR__,
-        "..",
-        "..",
-        "docs",
-        "src",
-        "tutorials",
-        "integrated",
-        "historical_testbed_comparison.jl",
-    ),
-)
+if !isdefined(@__MODULE__, :TestbedHistoricalSiteTutorial)
+    include(joinpath(@__DIR__, "historical_site_tutorial.jl"))
+end
 
-const HistoricalTutorial = HistoricalTestbedComparisonTutorial
+const HistoricalTutorial = TestbedHistoricalSiteTutorial
 
 function run_with_late_bound_runner(directory)
     Core.eval(
@@ -50,6 +41,33 @@ function run_with_late_bound_runner(directory)
         directory;
         models = ("CASA-C",),
         runner,
+    )
+end
+
+@testset "historical tutorial documentation preview" begin
+    results = HistoricalTutorial.documentation_preview_results()
+
+    @test getproperty.(results, :model) == collect(HistoricalTutorial.MODELS)
+    @test all(result.cell_id == 10997 for result in results)
+    @test all(result.years == 1901:2014 for result in results)
+    @test all(result.stages == (:historical,) for result in results)
+    @test all(result.passed for result in results)
+    @test all(
+        result.initial_state_source.boundary ==
+        HistoricalTutorial.BOUNDARIES[result.model] for result in results
+    )
+    @test HistoricalTutorial.is_documentation_build(
+        joinpath("docs", "src", "generated", "integrated"),
+    )
+    rows = HistoricalTutorial.fortran_comparison_rows(results)
+    agreement = HistoricalTutorial.fortran_agreement_summary(rows)
+    @test length(rows) == 2 * length(HistoricalTutorial.MODELS) - 1
+    @test all(result.passed for result in agreement)
+    casa_c = only(filter(result -> result.model == "CASA-C", agreement))
+    @test casa_c.evidence == "boundary"
+    @test all(
+        result.evidence == "annual + boundary" for
+        result in agreement if result.model != "CASA-C"
     )
 end
 
@@ -91,11 +109,16 @@ end
                 "model_specific" => Dict("pool" => series),
             ),
             comparison = Dict(
-                "retained" => Dict(
-                    "maximum_absolute_error" => 1.0e-8,
-                    "atol" => 2.0e-8,
-                    "rtol" => 1.0e-6,
-                    "all_match" => true,
+                "fresh_fortran" => Dict(
+                    "retained" => Dict(
+                        "maximum_absolute_error" => 1.0e-8,
+                        "maximum_relative_error" => 1.0e-9,
+                        "atol" => 2.0e-8,
+                        "rtol" => 1.0e-6,
+                        "compared_values" => 114,
+                        "failed_values" => 0,
+                        "all_match" => true,
+                    ),
                 ),
             ),
             provenance = Dict(
@@ -108,6 +131,7 @@ end
 
     mktempdir() do directory
         plotted = Ref(false)
+        agreement_plotted = Ref(false)
         plotter(output, results, summaries) = begin
             plotted[] = true
             @test output == directory
@@ -116,6 +140,13 @@ end
                 length(summary.common["gpp"]) == 114 for summary in summaries
             )
             (; common_path = "common.png")
+        end
+        agreement_plotter(output, agreement) = begin
+            agreement_plotted[] = true
+            @test output == directory
+            @test length(agreement) == 5
+            @test all(result.passed for result in agreement)
+            "fortran.png"
         end
         table_writer(path, rows) = begin
             @test length(rows) == 5
@@ -126,11 +157,13 @@ end
             ["--output", directory, "--workers", "2"];
             runner = fake_runner,
             plotter,
+            agreement_plotter,
             table_writer,
             execution_setup = () -> nothing,
         )
 
         @test plotted[]
+        @test agreement_plotted[]
         @test getproperty.(calls, :model) == collect(HistoricalTutorial.MODELS)
         @test all(call.cell_id == 10997 for call in calls)
         @test all(call.workers == 2 for call in calls)
