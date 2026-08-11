@@ -7,7 +7,8 @@ Fortran evidence retained in immutable Representative artifacts. Running it
 does **not** build or run Fortran, repeat a spinup stage, or change reference
 data.
 
-The executable walkthrough is [Historical testbed comparison](@ref). For the
+The executable walkthrough is
+[Historical coupled biogeochemistry at a Representative site](@ref). For the
 coupling equations and component interface, see
 [Coupling CASA vegetation to soil biogeochemistry](@ref).
 
