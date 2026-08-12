@@ -646,7 +646,7 @@ function validate_stage_b_member_inventory(root, headers, validation)
 end
 
 """
-    extract_stage_b_archive(archive, callback)
+    extract_stage_b_archive(callback, archive)
 
 Validate unique and safe TAR headers, extract into a temporary directory,
 validate the checked Stage B manifest/schema and exact declared member
@@ -654,7 +654,7 @@ inventory, then call `callback`. The callback may accept `(root, validation)`
 or only `root`; the directory is removed on return. Called by
 `verify_site_consistency`.
 """
-function extract_stage_b_archive(archive, callback)
+function extract_stage_b_archive(callback, archive)
     headers = Tar.list(archive; strict = true)
     ArchiveInventory.validate_archive_headers(
         headers,

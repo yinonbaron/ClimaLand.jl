@@ -173,7 +173,7 @@ stage_c_consumer_test_head() = readchomp(
         ),
         (
             :extract_stage_b_archive,
-            "extract_stage_b_archive(archive, callback)",
+            "extract_stage_b_archive(callback, archive)",
             "verify_site_consistency",
         ),
         (
@@ -996,6 +996,34 @@ end
     end
 end
 
+@testset "Stage B archive extraction supports the production callback" begin
+    mktempdir() do directory
+        root = joinpath(directory, "bundle")
+        mkpath(root)
+        stage_b_schema = normpath(
+            joinpath(@__DIR__, "..", "trajectory_bundle", "schema.toml"),
+        )
+        write_stage_c_consistency_bundle(root, stage_b_schema, "AU-Tum")
+        write(joinpath(root, "capture_receipt.toml"), "schema_version = 1\n")
+        write(joinpath(root, "field_activity.toml"), "schema_version = 1\n")
+        archive = joinpath(directory, "stage-b.tar")
+        Tar.create(root, archive)
+
+        called = Ref(false)
+        result =
+            ClassicStageCArchiveConsumer.InactiveConsistency.extract_stage_b_archive(
+                archive,
+            ) do extracted, validation
+                called[] = true
+                @test validation.ok
+                @test isfile(joinpath(extracted, "manifest.toml"))
+                return :validated
+            end
+        @test called[]
+        @test result == :validated
+    end
+end
+
 @testset "Stage B consistency rejects duplicate TAR members before extraction" begin
     mktempdir() do directory
         root = joinpath(directory, "root")
@@ -1005,8 +1033,8 @@ end
         run(Cmd(["tar", "-cf", archive, "-C", root, "manifest.toml"]))
         run(Cmd(["tar", "-rf", archive, "-C", root, "manifest.toml"]))
         @test_throws ArgumentError ClassicStageCArchiveConsumer.InactiveConsistency.extract_stage_b_archive(
-            archive,
             identity,
+            archive,
         )
     end
 end
@@ -1034,8 +1062,8 @@ end
             archive = joinpath(directory, "unreferenced.tar")
             Tar.create(root, archive)
             @test_throws ArgumentError ClassicStageCArchiveConsumer.InactiveConsistency.extract_stage_b_archive(
-                archive,
                 identity,
+                archive,
             )
         end
     end
