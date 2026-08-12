@@ -137,6 +137,9 @@ function stage_c_verify_policy_binding(config)
     policy_sha256 = bytes2hex(SHA.sha256(policy_bytes))
     policy = TOML.parse(String(policy_bytes))
     plan = TOML.parse(String(plan_bytes))
+    get(plan, "real_acceptance", nothing) === true || throw(
+        ArgumentError("Stage C extraction plan must enable real acceptance"),
+    )
     plan_policy_sha256 = get(plan, "policy_inventory_sha256", nothing)
     plan_policy_sha256 == policy_sha256 || throw(
         ArgumentError(

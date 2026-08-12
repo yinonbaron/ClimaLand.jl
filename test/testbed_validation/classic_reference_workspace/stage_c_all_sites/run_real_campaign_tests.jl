@@ -44,6 +44,7 @@ function stage_c_policy_preflight_fixture(root)
         joinpath(root, "plan.toml"),
         Dict(
             "schema_version" => 1,
+            "real_acceptance" => true,
             "policy_inventory_sha256" => stage_c_campaign_sha(policy_path),
             "site" => [
                 merge(copy(site), Dict("artifact_policy" => "external_only")) for site in policy["site"]
@@ -124,6 +125,36 @@ end
         @test occursin("policy_inventory_path", sprint(showerror, error))
         @test !ispath(fixture.work_root)
         @test !ispath(fixture.archive_root)
+    end
+end
+
+@testset "Stage C producer requires real-acceptance controls" begin
+    mktempdir() do root
+        fixture = stage_c_policy_preflight_fixture(root)
+        for value in (false, nothing)
+            plan = TOML.parsefile(fixture.plan_path)
+            if value === nothing
+                delete!(plan, "real_acceptance")
+            else
+                plan["real_acceptance"] = value
+            end
+            stage_c_write_toml(fixture.plan_path, plan)
+            stage_c_write_toml(fixture.config_path, fixture.config)
+
+            error = try
+                stage_c_campaign_main([fixture.config_path])
+                nothing
+            catch caught
+                caught
+            end
+            @test error isa ArgumentError
+            @test occursin(
+                "real acceptance",
+                lowercase(sprint(showerror, error)),
+            )
+            @test !ispath(fixture.work_root)
+            @test !ispath(fixture.archive_root)
+        end
     end
 end
 

@@ -19,7 +19,9 @@ For every site, `run_real_campaign.jl`:
 The campaign configuration must set `contract_version = "stage_c_v1"`,
 `stop_on_failure = true`, and an explicit `policy_inventory_path` naming the
 tracked `all_sites/site_policy_inventory.toml` in the configured clean
-checkout. Before creating either output root, the producer validates the
+checkout. The extraction plan must explicitly set `real_acceptance = true`;
+missing or false acceptance controls are rejected before creating either
+output root. Before creating either output root, the producer validates the
 inventory's 59-site policy metadata and requires its byte SHA-256 to equal the
 plan's `policy_inventory_sha256`. All site workspaces, TARs, and receipts must
 remain outside the repository. Run the campaign from the repository root with:
