@@ -10,6 +10,13 @@ const SHA256_PATTERN = r"^[0-9a-f]{64}$"
 const SPECIALIZED_STAGE_C_SITES = Set(("CA-Mer", "CA-WP1"))
 const STAGE_B_SCHEMA_PATH =
     normpath(joinpath(@__DIR__, "..", "trajectory_bundle", "schema.toml"))
+const STAGE_B_EXTRA_EVIDENCE = (
+    ("command_sha256", "command.txt"),
+    ("run_log_sha256", "run.log"),
+    ("resource_time_sha256", "resource_time.txt"),
+    ("oracle_output_manifest_sha256", "oracle_outputs.sha256"),
+    ("oracle_receipt_sha256", "oracle_receipt.toml"),
+)
 const DERIVED_TRAJECTORY_AUDITS = Set((
     "audit.litter_clamp_correction",
     "audit.soil_clamp_correction",
@@ -607,6 +614,30 @@ function stage_c_shared_inventory(root, site, stage_c_schema_path)
 end
 
 """
+    stage_b_extra_evidence_files(root, capture)
+
+Validate the five canonical Stage B execution-evidence files against the
+hashes recorded by the producer and return their archive-relative paths.
+`expected_stage_b_files` uses this before exact member validation.
+"""
+function stage_b_extra_evidence_files(root, capture)
+    provenance = get(capture, "provenance", Dict())
+    return map(STAGE_B_EXTRA_EVIDENCE) do (key, filename)
+        expected = get(provenance, key, nothing)
+        valid_sha256(expected) ||
+            throw(ArgumentError("Stage B capture provenance lacks $key"))
+        relative = joinpath("evidence", filename)
+        path = required_file(
+            joinpath(root, relative),
+            "Stage B $filename evidence",
+        )
+        file_sha256(path) == expected ||
+            throw(ArgumentError("Stage B $filename evidence hash differs"))
+        return relative
+    end
+end
+
+"""
     expected_stage_b_files(root, manifest)
 
 Build the exact Stage B control, payload, and evidence file set from a
@@ -617,15 +648,16 @@ function expected_stage_b_files(root, manifest)
     capture_path = joinpath(root, "capture_receipt.toml")
     capture =
         TOML.parsefile(required_file(capture_path, "Stage B capture receipt"))
-    required_files =
-        get(capture, "stage_b_status", nothing) == "inactive" ?
-        (joinpath("evidence", "inactive_stage_b.toml"),) : ()
+    required_files = collect(stage_b_extra_evidence_files(root, capture))
+    if get(capture, "stage_b_status", nothing) == "inactive"
+        push!(required_files, joinpath("evidence", "inactive_stage_b.toml"))
+    end
     return ArchiveInventory.expected_archive_files(
         manifest,
         ("manifest.toml", "capture_receipt.toml", "field_activity.toml"),
         "Stage B archive";
         evidence_documents = (get(capture, "provenance", Dict()),),
-        required_files,
+        required_files = Tuple(required_files),
     )
 end
 

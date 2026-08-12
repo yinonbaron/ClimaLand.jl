@@ -172,6 +172,11 @@ stage_c_consumer_test_head() = readchomp(
             "verify_site_consistency",
         ),
         (
+            :stage_b_extra_evidence_files,
+            "stage_b_extra_evidence_files(root, capture)",
+            "expected_stage_b_files",
+        ),
+        (
             :extract_stage_b_archive,
             "extract_stage_b_archive(callback, archive)",
             "verify_site_consistency",
@@ -668,6 +673,35 @@ function write_stage_c_consistency_bundle(root, schema_path, site)
     return manifest
 end
 
+function write_stage_b_extra_evidence(root)
+    evidence_root = joinpath(root, "evidence")
+    mkpath(evidence_root)
+    provenance = Dict{String, Any}()
+    for (key, name) in (
+        ("command_sha256", "command.txt"),
+        ("run_log_sha256", "run.log"),
+        ("resource_time_sha256", "resource_time.txt"),
+        ("oracle_output_manifest_sha256", "oracle_outputs.sha256"),
+        ("oracle_receipt_sha256", "oracle_receipt.toml"),
+    )
+        path = joinpath(evidence_root, name)
+        write(path, name * "\n")
+        provenance[key] = stage_c_consumer_test_sha(path)
+    end
+    write_stage_c_consumer_toml(
+        joinpath(root, "capture_receipt.toml"),
+        Dict(
+            "schema_version" => 1,
+            "stage_b_status" => "active",
+            "provenance" => provenance,
+        ),
+    )
+    write_stage_c_consumer_toml(
+        joinpath(root, "field_activity.toml"),
+        Dict("schema_version" => 1),
+    )
+end
+
 function refresh_stage_c_consumer_report_binding!(fixture)
     config = TOML.parsefile(fixture.config_path)
     config["stage_b_acceptance_report_sha256"] =
@@ -1004,8 +1038,7 @@ end
             joinpath(@__DIR__, "..", "trajectory_bundle", "schema.toml"),
         )
         write_stage_c_consistency_bundle(root, stage_b_schema, "AU-Tum")
-        write(joinpath(root, "capture_receipt.toml"), "schema_version = 1\n")
-        write(joinpath(root, "field_activity.toml"), "schema_version = 1\n")
+        write_stage_b_extra_evidence(root)
         archive = joinpath(directory, "stage-b.tar")
         Tar.create(root, archive)
 
@@ -1021,6 +1054,33 @@ end
             end
         @test called[]
         @test result == :validated
+    end
+end
+
+@testset "Stage B archive extraction verifies canonical evidence hashes" begin
+    mktempdir() do directory
+        root = joinpath(directory, "bundle")
+        mkpath(root)
+        stage_b_schema = normpath(
+            joinpath(@__DIR__, "..", "trajectory_bundle", "schema.toml"),
+        )
+        write_stage_c_consistency_bundle(root, stage_b_schema, "AU-Tum")
+        write_stage_b_extra_evidence(root)
+        write(joinpath(root, "evidence", "command.txt"), "tampered\n")
+        archive = joinpath(directory, "tampered-evidence.tar")
+        Tar.create(root, archive)
+
+        error = stage_c_consumer_test_error() do
+            ClassicStageCArchiveConsumer.InactiveConsistency.extract_stage_b_archive(
+                identity,
+                archive,
+            )
+        end
+        @test error isa ArgumentError
+        @test occursin(
+            "command.txt evidence hash differs",
+            sprint(showerror, error),
+        )
     end
 end
 
@@ -1051,11 +1111,7 @@ end
                 joinpath(@__DIR__, "..", "trajectory_bundle", "schema.toml"),
             )
             write_stage_c_consistency_bundle(root, stage_b_schema, "AU-Tum")
-            write(
-                joinpath(root, "capture_receipt.toml"),
-                "schema_version = 1\n",
-            )
-            write(joinpath(root, "field_activity.toml"), "schema_version = 1\n")
+            write_stage_b_extra_evidence(root)
             path = joinpath(root, relative)
             mkpath(dirname(path))
             write(path, UInt8[0x01])
