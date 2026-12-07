@@ -24,6 +24,30 @@ export CLASSICAudit,
     CLASSICStageCPhases,
     CLASSICStageCState,
     CLASSICStageCTransition,
+    CLASSICPlantNitrogenState,
+    CLASSICSoilNitrogenState,
+    CLASSICStageD1Audit,
+    CLASSICStageD1BudgetAudit,
+    CLASSICStageD1EnvironmentalCheckpoint,
+    CLASSICStageD1EnvironmentalForcing,
+    CLASSICStageD1Forcing,
+    CLASSICStageD1MossAudit,
+    CLASSICStageD1MossParameters,
+    CLASSICStageD1NitrogenInitializationCheckpoint,
+    CLASSICStageD1OrganicTransformationCheckpoint,
+    CLASSICStageD1PFTAndBareAudit,
+    CLASSICStageD1PFTClassification,
+    CLASSICStageD1PFTParameters,
+    CLASSICStageD1Parameters,
+    CLASSICStageD1Phases,
+    CLASSICStageD1PlantAudit,
+    CLASSICStageD1PlantCarbonForcing,
+    CLASSICStageD1PlantExchangeCheckpoint,
+    CLASSICStageD1PlantResult,
+    CLASSICStageD1PlantTransferForcing,
+    CLASSICStageD1ScalarParameters,
+    CLASSICStageD1State,
+    CLASSICStageD1Transition,
     CLASSICTransition,
     N_CATEGORIES,
     N_PARAMETER_PFTS,
@@ -32,6 +56,8 @@ export CLASSICAudit,
     StageBTransfer,
     advance_stage_b,
     advance_stage_c,
+    advance_stage_d1,
+    advance_stage_d1!,
     advance_stage_c!,
     advance!,
     classic_domain,
@@ -3630,4 +3656,38 @@ function Land.get_model_callbacks(model::CLASSICStageCSoilModel; t0, Δt)
     )
     return (callback,)
 end
+
+include("classic_stage_d1.jl")
+include("classic_stage_d1_environment.jl")
+include("classic_stage_d1_plant_carbon.jl")
+include("classic_stage_d1_plant_transfer.jl")
+include("classic_stage_d1_parameters_global.jl")
+include("classic_stage_d1_forcing.jl")
+include("classic_stage_d1_results.jl")
+include("classic_stage_d1_phase_a.jl")
+include("classic_stage_d1_phase_b.jl")
+include("classic_stage_d1_phase_d.jl")
+include("classic_stage_d1_phase_e.jl")
+include("classic_stage_d1_phase_e_balance.jl")
+include("classic_stage_d1_phase_f.jl")
+include("classic_stage_d1_phase_g.jl")
+include("classic_stage_d1_phase_h.jl")
+include("classic_stage_d1_phase_i.jl")
+include("classic_stage_d1_phase_j.jl")
+include("classic_stage_d1_phase_k1.jl")
+include("classic_stage_d1_phase_k2.jl")
+include("classic_stage_d1_phase_k3.jl")
+include("classic_stage_d1_phase_l.jl")
+include("classic_stage_d1_phase_m.jl")
+include("classic_stage_d1_phase_n.jl")
+include("classic_stage_d1_phase_o.jl")
+include("classic_stage_d1_phase_p.jl")
+include("classic_stage_d1_phase_p_grid_soil.jl")
+include("classic_stage_d1_phase_p_balance.jl")
+include("classic_stage_d1_phase_q.jl")
+include("classic_stage_d1_phase_r.jl")
+include("classic_stage_d1_phase_s.jl")
+include("classic_stage_d1_phase_s_guards.jl")
+include("classic_stage_d1_phase_s_balance.jl")
+include("classic_stage_d1_advance.jl")
 end

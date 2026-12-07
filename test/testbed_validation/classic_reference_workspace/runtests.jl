@@ -20,6 +20,18 @@ include("all_sites/run_real_campaign_tests.jl")
 include("stage_b_snapshots/runtests.jl")
 include("stage_c_snapshots/runtests.jl")
 include("stage_c_trajectory_bundle/runtests.jl")
+isdefined(Main, :StageD1RawEvidenceValidator) ||
+    Base.include(
+        Main,
+        joinpath(@__DIR__, "stage_d1_snapshots", "raw_evidence_validator.jl"),
+    )
+module StageD1SnapshotTests
+using Main.StageD1RawEvidenceValidator
+include("stage_d1_snapshots/runtests.jl")
+end
+module StageD1TrajectoryBundleTests
+include("stage_d1_trajectory_bundle/runtests.jl")
+end
 include("stage_c_all_sites/runtests.jl")
 include("trajectory_bundle/runtests.jl")
 include("process_stress_matrix/runtests.jl")

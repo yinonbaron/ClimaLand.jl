@@ -208,3 +208,175 @@ end
 @safetestset "CLASSIC Stage C Fortran oracle" begin
     include("standalone/Soil/Biogeochemistry/classic_stage_c_oracle.jl")
 end
+@safetestset "CLASSIC Stage D1 nitrogen state" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1.jl")
+end
+@safetestset "CLASSIC Stage D1 public advance" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_advance.jl")
+end
+@safetestset "CLASSIC Stage D1 zero-process public advance" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_advance_zero_day.jl")
+end
+@safetestset "CLASSIC Stage D1 Stage-C-first execution" begin
+    include(
+        "standalone/Soil/Biogeochemistry/classic_stage_d1_advance_stage_c_first.jl",
+    )
+end
+@safetestset "CLASSIC Stage D1 replay-only intercall delta" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_replay_delta.jl")
+end
+@safetestset "CLASSIC Stage D1 late-failure atomicity" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_advance_atomicity.jl")
+end
+@safetestset "CLASSIC Stage D1 mutating state alias safety" begin
+    include(
+        "standalone/Soil/Biogeochemistry/classic_stage_d1_advance_mutating_alias.jl",
+    )
+end
+@safetestset "CLASSIC Stage D1 public advance documentation" begin
+    include(
+        "standalone/Soil/Biogeochemistry/classic_stage_d1_advance_documentation.jl",
+    )
+end
+@safetestset "CLASSIC Stage D1 environmental forcing" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_environment.jl")
+end
+@safetestset "CLASSIC Stage D1 forcing" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_forcing.jl")
+end
+@safetestset "CLASSIC Stage D1 guard coverage" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_guards.jl")
+end
+@safetestset "CLASSIC Stage D1 global parameters" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_parameters_global.jl")
+end
+@safetestset "CLASSIC Stage D1 plant carbon forcing" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_plant_carbon.jl")
+end
+@safetestset "CLASSIC Stage D1 plant transfer forcing" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_plant_transfer.jl")
+end
+@safetestset "CLASSIC Stage D1 result contracts" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_results.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase A initialization" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_a.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase B initialization" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_b.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase D free-living BNF" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_d.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase E fertilizer and deposition" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_e.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase E fertilizer-grid balance" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_e_balance.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase F volatilization" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_f.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase G nitrification" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_g.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase H denitrification" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_h.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase I leaching" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_i.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase J plant uptake" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_j.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase K1 symbiotic BNF" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_k1.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase K2 allocation fluxes" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_k2.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase K3 plant allocation" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_k3.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase K3 readiness" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_k3_readiness.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase L litterfall" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_l.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase M humification" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_m.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase N mineralization and immobilization" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_n.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase N guards and cache" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_n_guards.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase O finalization" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_o.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase O ownership and cache guards" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_o_guards.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase O exact contract guards" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_o_contract_guards.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase O cache alias guard" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_o_alias_guard.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase O cross-field alias guard" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_o_cross_alias_guard.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase O readiness" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_o_readiness.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase P diagnostics" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_p.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase P expression order" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_p_expression_order.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase P2a grid soil" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_p_grid_soil.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase P2b balance guards" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_p_balance_guards.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase P2b reviewed contract" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_p_balance_contract.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase Q ratio update" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_q_review_guards.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase R Vcmax reduction" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_r.jl")
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_r_guards.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase S frozen budgets" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_s.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase S source balance" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_s_source_balance.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase S failure order and exact guards" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_s_exact_guards.jl")
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_s_grid_order.jl")
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_phase_s_alias_atomic.jl")
+end
+@safetestset "CLASSIC Stage D1 Phase S final hardening" begin
+    include(
+        "standalone/Soil/Biogeochemistry/classic_stage_d1_phase_s_final_hardening.jl",
+    )
+end
+@safetestset "CLASSIC Stage D1 result inventory" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_results_inventory.jl")
+end
+@safetestset "CLASSIC Stage D1 public documentation" begin
+    include(
+        "standalone/Soil/Biogeochemistry/classic_stage_d1_documentation_contract_tests.jl",
+    )
+end
+@safetestset "CLASSIC Stage D1 manual documentation" begin
+    include("standalone/Soil/Biogeochemistry/classic_stage_d1_manual_docs.jl")
+end

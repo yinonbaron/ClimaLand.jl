@@ -1,0 +1,7 @@
+kind = "classic_stage_d1_base_source_authority"
+schema_version = 1
+source_archive_sha256 = "8b7a9b7bc50c4b63bdb4aad9e5037406b919100616684a2c1c8c738b6ebe7ef8"
+source_commit = "7dd82c9a48a7c8beb6455a229888c90ba20d8eff"
+source_tree_sha256 = "68a1d0070d505af450d80277878e3edfafb36b02f1f71349c0fa85de0885d59c"
+stage_c_receipt_sha256 = "46e91fd10cff490287bb5ca4c428edf7727014cf0095c06f16890590eadaa037"
+status = "accepted"

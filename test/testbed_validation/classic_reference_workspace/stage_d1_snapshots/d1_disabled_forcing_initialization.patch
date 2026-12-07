@@ -1,0 +1,11 @@
+--- a/src/base/ctemStateVars.f90
++++ b/src/base/ctemStateVars.f90
+@@ -916,6 +916,8 @@
+ 
+     vrot%fNleach = 0.0
+     vrot%fNvol = 0.0
++    vrot%nfertil = 0.0
++    vrot%ndeposit = 0.0
+     vrot%co2conc = 0.0
+     vrot%npp = 0.0
+     vrot%nep = 0.0
