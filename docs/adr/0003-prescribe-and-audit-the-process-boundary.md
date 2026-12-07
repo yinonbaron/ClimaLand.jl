@@ -1,0 +1,3 @@
+# Prescribe and audit the process boundary
+
+Reference extraction instruments an isolated checkout at the exact JSBACH Soil Carbon call boundary and proves that instrumentation does not alter its trajectory. The Driver Tape prescribes raw external state while Julia recomputes Environmental Modifiers; extraction records both so their reconstruction can be audited. A Reference Restart supplies the Initial State, the reference tile and compartment structure is preserved without aggregation, and the Initial State, Driver Tape, and Reference Trajectory remain distinct. Full builds and raw runs stay outside Git; only reproducible tooling, provenance, checksums, and suitably licensed small fixtures enter the repository.
