@@ -52,8 +52,18 @@ HISTORY_DIMENSIONS = {
     "levdcmp": 21,
     "levgrnd": 20,
     "column": 1,
+    "lat": 1,
+    "lon": 1,
 }
 HISTORY_VARIABLES = {
+    "RAIN": ("time", "column"),
+    "SNOW": ("time", "column"),
+    "TBOT": ("time", "column"),
+    "QBOT": ("time", "column"),
+    "WIND": ("time", "lat", "lon"),
+    "FSDS": ("time", "lat", "lon"),
+    "FLDS": ("time", "column"),
+    "PBOT": ("time", "column"),
     "time": ("time",),
     "time_bounds": ("time", "hist_interval"),
     "mcdate": ("time",),
@@ -138,6 +148,49 @@ def validate_gate(gate_root, script_root):
     return report_path, restart_sha
 
 
+def validate_execution_lineage(reference):
+    lineage = reference.get("execution_lineage")
+    if not isinstance(lineage, dict) or lineage.get("schema") != (
+        "climaland-casa-forced-cesm-run-lineage-v1"
+    ):
+        raise ValueError("annual execution lineage schema is invalid")
+    if not str(lineage.get("case", "")).strip():
+        raise ValueError("annual execution lineage case is absent")
+    attempts = lineage.get("attempts")
+    if not isinstance(attempts, list) or len(attempts) < 2:
+        raise ValueError("annual execution lineage attempts are incomplete")
+    jobs = {}
+    for attempt in attempts:
+        job_id = str(attempt.get("job_id", "")).strip()
+        if not job_id or job_id in jobs:
+            raise ValueError("annual execution lineage job IDs are invalid")
+        outcome = attempt.get("outcome")
+        if outcome not in ("failed", "success"):
+            raise ValueError("annual execution lineage outcome is invalid")
+        require_sha(attempt.get("source_mod_sha256"), f"{job_id} source module")
+        require_sha(attempt.get("forcing_sha256"), f"{job_id} forcing")
+        jobs[job_id] = outcome
+    segments = lineage.get("history_segments")
+    if not isinstance(segments, list) or not segments:
+        raise ValueError("annual execution lineage history segments are absent")
+    expected_first = 1
+    for segment in segments:
+        job_id = str(segment.get("job_id", ""))
+        if job_id not in jobs:
+            raise ValueError("annual execution lineage segment job is unknown")
+        first = segment.get("first_record")
+        last = segment.get("last_record")
+        if first != expected_first or not isinstance(last, int) or last < first:
+            raise ValueError("annual execution lineage does not cover contiguous records")
+        expected_first = last + 1
+    if expected_first != RECORDS + 1:
+        raise ValueError("annual execution lineage does not cover all records")
+    if jobs[segments[-1]["job_id"]] != "success":
+        raise ValueError("annual execution lineage endpoint segment did not succeed")
+    require_sha(lineage.get("endpoint_restart_sha256"), "annual endpoint restart")
+    return lineage
+
+
 def validate_annual_manifest(
     bundle, gate_report_path, clm_restart_sha, casa_provenance, litter_path
 ):
@@ -202,6 +255,10 @@ def validate_annual_manifest(
         provenance.get("sha256"),
         "reference-run provenance",
     )
+    reference_path = bundle_path(
+        bundle, reference_source, "reference-run provenance"
+    )
+    validate_execution_lineage(load_json(reference_path))
     if not str(manifest.get("independent_casa_source", "")).strip():
         raise ValueError("annual independent CASA source is absent")
     return path, manifest, (forcing_source, forcing_sha), (
@@ -239,7 +296,7 @@ def validate_history_file(path, site, day_index, previous_step, master_clock):
             if name not in dataset.dimensions:
                 raise ValueError(f"{label}: missing {name} dimension")
             actual = len(dataset.dimensions[name])
-            exact = name in ("time", "hist_interval", "column")
+            exact = name in ("time", "hist_interval", "column", "lat", "lon")
             if (exact and actual != expected) or (not exact and actual < expected):
                 relation = "exactly" if exact else "at least"
                 raise ValueError(
@@ -487,8 +544,8 @@ def validate_tapes(manifest_path):
                     )
             expected_variables = {
                 "time": ("time",),
-                "transported_carbon_input": ("layer", "pool", "time"),
-                "direct_carbon_input": ("layer", "pool", "time"),
+                "transported_carbon_input": ("time", "pool", "layer"),
+                "direct_carbon_input": ("time", "pool", "layer"),
             }
             for name, dimensions in expected_variables.items():
                 if (

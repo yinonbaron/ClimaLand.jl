@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import math
 import os
 import sys
 
@@ -14,6 +15,10 @@ from workflow import (
     DIAGNOSTIC_SCHEMA,
     FLUXES,
     HDF5_SIGNATURE,
+    HYDROLOGY_INVARIANT_POLICY,
+    HYDROLOGY_INVARIANT_SCHEMA,
+    LOCAL_PHASE_CHANGE_POLICY,
+    LOCAL_PHASE_CHANGE_SCHEMA,
     LITTER_INPUTS,
     MODEL_POLICY,
     MONTH_LENGTHS,
@@ -76,7 +81,9 @@ def aggregate_rows(values, first_days, last_days, reducer):
     ]
 
 
-def synthetic_diagnostics(site, phase, year, absolute_year):
+def synthetic_diagnostics(
+    site, phase, year, absolute_year, integration_timestep_seconds=1800
+):
     site_offset = SITES.index(site) * 0.01
     decay = float(os.environ.get("CLIMALAND_SYNTHETIC_RELAXATION_DECAY", "0.1"))
     residual = decay ** absolute_year
@@ -204,6 +211,66 @@ def synthetic_diagnostics(site, phase, year, absolute_year):
         "year_index": year,
         "calendar": "365_day",
         "geometry": GEOMETRY,
+        "per_step_hydrology_invariants": {
+            "schema": HYDROLOGY_INVARIANT_SCHEMA,
+            "policy": HYDROLOGY_INVARIANT_POLICY,
+            "forcing_interval_seconds": 1800,
+            "integration_timestep_seconds": integration_timestep_seconds,
+            "checked_state_count": int(
+                YEAR_SECONDS / integration_timestep_seconds
+            )
+            + 1,
+            "expected_state_count": int(
+                YEAR_SECONDS / integration_timestep_seconds
+            )
+            + 1,
+            "all_finite": True,
+            "minimum_reconstructed_temperature_K": 270.0,
+            "maximum_reconstructed_temperature_K": 285.0,
+            "minimum_augmented_liquid_fraction": 0.1,
+            "minimum_ice_fraction": 0.0,
+            "accepted": True,
+        },
+        "local_phase_change": {
+            "schema": LOCAL_PHASE_CHANGE_SCHEMA,
+            "policy": LOCAL_PHASE_CHANGE_POLICY,
+            "configured_timestep_seconds": integration_timestep_seconds,
+            "expected_layer_count": GEOMETRY["layer_count"],
+            "removed_explicit_phase_change_source_count": 1,
+            "completed_step_count": int(
+                YEAR_SECONDS / integration_timestep_seconds
+            ),
+            "layer_solve_count": int(
+                YEAR_SECONDS / integration_timestep_seconds
+            )
+            * GEOMETRY["layer_count"],
+            "phase_active_count": 0,
+            "bound_active_count": 0,
+            "representability_limited_count": 0,
+            "representability_certificate_checked_count": 0,
+            "representability_certificate_invalid_count": 0,
+            "residual_tolerance_exceeded_count": 0,
+            "certified_representability_residual_tolerance_exceeded_count": 0,
+            "uncertified_residual_tolerance_exceeded_count": 0,
+            "maximum_iterations": 0,
+            "maximum_absolute_residual": 0.0,
+            "maximum_residual_tolerance": 16 * math.ulp(1.0),
+            "maximum_residual_to_tolerance_ratio": 0.0,
+            "maximum_representability_residual_to_tolerance_ratio": 0.0,
+            "maximum_representability_certificate": None,
+            "maximum_absolute_phase_transfer_liquid_fraction": 0.0,
+            "maximum_absolute_water_equivalent_error": 0.0,
+            "maximum_water_equivalent_tolerance": 16 * math.ulp(1.0),
+            "maximum_water_equivalent_error_to_tolerance_ratio": 0.0,
+            "maximum_absolute_internal_energy_error_J_m3": 0.0,
+            "internal_energy_tolerance_J_m3": 0.0,
+            "conservation_tolerance_policy": "16eps_scale_aware_water_and_bitwise_internal_energy",
+            "residual_acceptance_policy": "residual_tolerance_or_adjacent_sign_change_representability_certificate",
+            "last_callback_timestep_seconds": integration_timestep_seconds,
+            "last_pre_phase_active_layer_depth_m": ACTIVE_SOIL_DEPTH,
+            "last_post_phase_active_layer_depth_m": ACTIVE_SOIL_DEPTH,
+            "accepted": True,
+        },
         "daily": {
             "day": list(range(1, 366)),
             "end_stock_kgC_m2": daily_stock,
@@ -245,7 +312,7 @@ def synthetic_diagnostics(site, phase, year, absolute_year):
     }
 
 
-def write_restart(output, time_seconds, phase, year):
+def write_restart(output, time_seconds, phase, year, initialization_receipt):
     restart_directory = os.path.join(output, "restart")
     os.makedirs(restart_directory, exist_ok=True)
     entries = []
@@ -265,6 +332,7 @@ def write_restart(output, time_seconds, phase, year):
             "time_seconds": time_seconds,
             "representation": "standard ClimaLand HDF5 prognostic FieldVector per site",
             "contains_active_layer_memory": True,
+            "initialization_receipt": initialization_receipt,
             "site_restart": entries,
         },
     )
@@ -281,8 +349,13 @@ def main():
     parser.add_argument("--start-time-seconds", type=int, required=True)
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
-    validate_restart_bundle(args.input_restart, args.input_restart_sha256, args.start_time_seconds)
+    input_bundle = validate_restart_bundle(
+        args.input_restart,
+        args.input_restart_sha256,
+        args.start_time_seconds,
+    )
     config = load_json(args.config)
+    time_stepping = config["time_stepping"]
     os.makedirs(args.output, exist_ok=True)
     source_state = capture_git_source_state(args.output)
     absolute_year = args.start_time_seconds // YEAR_SECONDS + 1
@@ -290,13 +363,23 @@ def main():
     for site in SITES:
         relative = f"diagnostics_{site}.json"
         path = os.path.join(args.output, relative)
-        write_json(path, synthetic_diagnostics(site, args.phase, args.year, absolute_year))
+        write_json(
+            path,
+            synthetic_diagnostics(
+                site,
+                args.phase,
+                args.year,
+                absolute_year,
+                time_stepping["integration_timestep_seconds"],
+            ),
+        )
         diagnostics.append({"site": site, "path": relative, "sha256": sha256(path)})
     restart = write_restart(
         args.output,
         args.start_time_seconds + YEAR_SECONDS,
         args.phase,
         args.year,
+        input_bundle["initialization_receipt"],
     )
     annual = config["annual_hybrid_evidence"]
     forcing = config["forcing_cycle_manifest"]
@@ -315,6 +398,23 @@ def main():
             "model_policy": MODEL_POLICY,
             "active_layer_policy": ACTIVE_LAYER_POLICY,
             "scientific_policy": SCIENTIFIC_POLICY,
+            "time_stepping": time_stepping,
+            "forcing_interval_seconds": time_stepping[
+                "forcing_interval_seconds"
+            ],
+            "timestep_seconds_by_site": {
+                site: time_stepping["integration_timestep_seconds"]
+                for site in SITES
+            },
+            "initialization_policy": input_bundle["initialization_receipt"][
+                "policy"
+            ],
+            "initialization_receipt": input_bundle["initialization_receipt"],
+            "hydrology_invariant_policy": HYDROLOGY_INVARIANT_POLICY,
+            "local_phase_change_policy": LOCAL_PHASE_CHANGE_POLICY,
+            "production_timestep_selected": config[
+                "production_timestep_selected"
+            ],
         },
     )
     manifest = {
@@ -332,6 +432,10 @@ def main():
         "model_policy": MODEL_POLICY,
         "active_layer_policy": ACTIVE_LAYER_POLICY,
         "scientific_policy": SCIENTIFIC_POLICY,
+        "time_stepping": time_stepping,
+        "hydrology_invariant_policy": HYDROLOGY_INVARIANT_POLICY,
+        "local_phase_change_policy": LOCAL_PHASE_CHANGE_POLICY,
+        "production_timestep_selected": config["production_timestep_selected"],
         "runner_provenance": {
             "path": os.path.basename(provenance_path),
             "sha256": sha256(provenance_path),

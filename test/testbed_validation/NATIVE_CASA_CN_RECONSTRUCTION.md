@@ -1,5 +1,11 @@
 # Native CASA-CN reconstruction
 
+Before running commands, load the shared external paths:
+
+```sh
+. test/testbed_validation/reference_env.sh
+```
+
 `native_casa_cn_reconstruction.jl` implements issue 30 as a four-stage,
 4,263-cell native ClimaLand run using the setup established by issue 24:
 
@@ -23,10 +29,10 @@ Run from the repository root:
 ```sh
 julia --startup-file=no --project=test \
   test/testbed_validation/native_casa_cn_reconstruction.jl \
-  ../biogeochem_testbed \
-  ../INPUT_GSWP3_CLM5dev110_hist \
-  ../casa_cn_reconstruction_issue24/archive_predecessor \
-  ../native_casa_cn_reconstruction_issue30
+  $BIOGEOCHEM_TESTBED_SOURCE \
+  $BIOGEOCHEM_TESTBED_DATA_DIR/INPUT_GSWP3_CLM5dev110_hist \
+  $BIOGEOCHEM_TESTBED_RUN_DIR/casa_cn_reconstruction_issue24/archive_predecessor \
+  $BIOGEOCHEM_TESTBED_RUN_DIR/native_casa_cn_reconstruction_issue30
 ```
 
 The CASA-CN Fortran reconstruction runner now writes separately reduced fresh

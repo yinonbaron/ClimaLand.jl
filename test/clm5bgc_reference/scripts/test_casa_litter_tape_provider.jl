@@ -129,6 +129,32 @@ function provider_site(directory)
         TOML.print(io, fixture; sorted = true)
     end
 
+    workflow_manifest = joinpath(directory, "normal_spin_workflow.toml")
+    write(workflow_manifest, "stage = \"normal_spin\"\n")
+    fortran_boundary = joinpath(directory, "casa_final.csv")
+    write(fortran_boundary, "four-site fresh Fortran boundary\n")
+    fortran_metadata = joinpath(directory, "workflow_metadata.toml")
+    write(fortran_metadata, "status = \"complete\"\n")
+    validation_report = joinpath(directory, "fortran_validation.toml")
+    validation = Dict(
+        "schema" => "climaland-casa-fortran-handoff-validation",
+        "schema_version" => 1,
+        "accepted" => true,
+        "source_commit" =>
+            "27ae1a0b673411642cd780ecad66d1c8f84e6a58",
+        "checkpoint" => abspath(checkpoint),
+        "checkpoint_sha256" => Tape.sha256sum(checkpoint),
+        "workflow_manifest" => abspath(workflow_manifest),
+        "workflow_manifest_sha256" => Tape.sha256sum(workflow_manifest),
+        "fortran_boundary" => abspath(fortran_boundary),
+        "fortran_boundary_sha256" => Tape.sha256sum(fortran_boundary),
+        "fortran_workflow_metadata" => abspath(fortran_metadata),
+        "fortran_workflow_metadata_sha256" => Tape.sha256sum(fortran_metadata),
+        "cell_ids" => [10630, 152, 11568, 3923],
+        "comparison" => Dict("all_match" => true),
+    )
+    write_provider_toml(validation_report, validation)
+
     checkpoint_bundle = joinpath(directory, "checkpoint_bundle.toml")
     bundle = Dict(
         "schema" => "climaland-casa-prehistorical-checkpoints",
@@ -139,6 +165,11 @@ function provider_site(directory)
         "source_commit" => "27ae1a0b673411642cd780ecad66d1c8f84e6a58",
         "fixture_manifest" => abspath(fixture_manifest),
         "fixture_manifest_sha256" => Tape.sha256sum(fixture_manifest),
+        "independent_fortran_validation" => Dict(
+            "path" => abspath(validation_report),
+            "sha256" => Tape.sha256sum(validation_report),
+            "accepted" => true,
+        ),
         "site" => [
             Dict(
                 "id" => "wet_tropical",
@@ -149,6 +180,12 @@ function provider_site(directory)
                 "checkpoint" => abspath(checkpoint),
                 "checkpoint_sha256" => Tape.sha256sum(checkpoint),
                 "checkpoint_components" => ["casa_plant"],
+                "source_four_point_checkpoint" => abspath(checkpoint),
+                "source_four_point_checkpoint_sha256" =>
+                    Tape.sha256sum(checkpoint),
+                "workflow_manifest" => abspath(workflow_manifest),
+                "workflow_manifest_sha256" =>
+                    Tape.sha256sum(workflow_manifest),
             ),
         ],
     )
@@ -267,6 +304,11 @@ end
 
     for mutation in (
         bundle -> (bundle["status"] = "partial"),
+        bundle -> delete!(bundle, "independent_fortran_validation"),
+        bundle -> (
+            bundle["independent_fortran_validation"]["sha256"] =
+                repeat("0", 64)
+        ),
         bundle -> (bundle["fixture_manifest_sha256"] = repeat("0", 64)),
         bundle -> (bundle["site"][1]["cell_id"] = 1),
         bundle -> (bundle["site"][1]["checkpoint_sha256"] = repeat("0", 64)),
@@ -279,6 +321,30 @@ end
             )
             bundle = TOML.parsefile(bundle_path)
             mutation(bundle)
+            write_provider_toml(bundle_path, bundle)
+            @test_throws ArgumentError Provider.build_site(site)
+        end
+    end
+
+    for mutation in (
+        report -> (report["accepted"] = false),
+        report -> (report["checkpoint_sha256"] = repeat("0", 64)),
+        report -> (report["workflow_manifest_sha256"] = repeat("0", 64)),
+        report -> (report["comparison"]["all_match"] = false),
+    )
+        mktempdir() do directory
+            site = provider_site(directory)
+            bundle_path = only(
+                asset.path for
+                asset in site.forcing if asset.role == "checkpoint_bundle"
+            )
+            bundle = TOML.parsefile(bundle_path)
+            report_path = bundle["independent_fortran_validation"]["path"]
+            report = TOML.parsefile(report_path)
+            mutation(report)
+            write_provider_toml(report_path, report)
+            bundle["independent_fortran_validation"]["sha256"] =
+                Tape.sha256sum(report_path)
             write_provider_toml(bundle_path, bundle)
             @test_throws ArgumentError Provider.build_site(site)
         end

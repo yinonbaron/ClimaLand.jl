@@ -40,6 +40,34 @@ Every native year pins these policy boundaries:
   surface thaw with a linear node crossing, current and previous annual maximum
   memory, and exact-zero transport and input below bedrock.
 
+Potential decomposition, prescribed limitation, and anoxia are distinct
+claims. `UnityFPI()` means potential decomposition without nitrogen
+limitation. This experiment instead replays the checksummed, layerwise FPI
+from the forcing cycle; that is a prescribed limiter and does not make the
+carbon-only state prognostic nitrogen. `UnityAnoxia()` is the methane-disabled
+CLM fallback. This experiment instead replays the checksummed anoxia modifier,
+so it makes neither a methane-process claim nor a unity-anoxia claim.
+
+The initial native state uses the declared
+`exact-clm-phase-mass-native-parameter-relaxation-v1` transfer. CLM liquid and
+ice masses and their phase partition are preserved exactly, and internal
+energy is reconstructed at the source temperature with EnergyHydrology's
+runtime physical-liquid partition. Native soil parameters determine pressure,
+which is deliberately not preserved. This is a mass-preserving native
+relaxation initialization, not clipping and not a pressure-preserving remap.
+The restart bundle, every year-runner provenance receipt, and the final report
+carry the complete per-site mass, temperature, energy, and mapping receipt.
+
+The native experiment removes the generic explicit phase-change source from
+its soil source tuple and applies a conservative local backward-Euler phase
+solve after each accepted nonphase ARS111 step. The point solve preserves
+water-equivalent storage and internal energy and normally requires its residual
+to meet the unchanged scale-aware `16eps` tolerance. When bisection reaches two
+adjacent floating-point values that retain finite opposite-sign residuals, it
+selects the endpoint with the smaller residual and records that exact
+representability certificate. The runner independently validates every such
+certificate; it does not loosen the tolerance or increase the iteration limit.
+
 ## Native year-runner contract
 
 The long simulation is conditional on an external forcing cycle, initial native
@@ -64,6 +92,14 @@ exact-day-dividing `dt_seconds`. The provider owns the real per-site domain,
 parameters, atmospheric and radiative forcing drivers, prescribed FPI and
 anoxia drivers, and the repeating no-leap forcing data.
 
+The forcing manifest owns the 1800-second input-record cadence. The
+configuration separately owns `time_stepping.integration_timestep_seconds`
+and pins ARS111, three Newton iterations, and Jacobian refresh on every Newton
+iteration. The integration step must divide both a forcing interval and a
+no-leap day exactly, and the provider's setup value must equal it. This keeps
+forcing cadence and integration accuracy separate in configuration and
+provenance without changing the currently declared integrator policy.
+
 A setup that owns files or other resources may also return `close!`; the runner
 calls it exactly once in a `finally` block after that site succeeds or fails.
 
@@ -72,6 +108,15 @@ integration, the native driver and active-layer callbacks, daily state and flux
 sampling, and standard ClimaLand HDF5 checkpoint reads and writes. It rejects
 the wrong model family, temporal mode, scientific policy, checksum, calendar,
 site order, timestep, or restart representation before emitting evidence.
+
+The runner reconstructs soil temperature from internal energy and the runtime
+physical liquid/ice partition for the initial state and after every completed
+step. Internal energy, augmented liquid, ice, and reconstructed temperature
+must remain finite; liquid and ice may be negative only within the documented
+`64 * eps(Float64)` machine-roundoff allowance. The evidence records checked
+state counts and temperature extrema. Temperature extrema have no acceptance
+range here; they are retained for a later, explicitly approved scientific
+policy.
 
 It must use the standard ClimaLand IMEX lifecycle and write
 `year_manifest.json`, a checksummed runner-provenance receipt, four checksummed
@@ -121,8 +166,48 @@ and fluxes in a drift report.
 
 ## Running
 
-Populate a copy of `relaxation_config.template.json`, including real SHA-256
-digests, and set:
+Stage the real native forcing only after the annual CLM source bundle and CASA
+litter bundle validate independently. The stager re-hashes every one of the
+1,460 daily site files, extracts the complete half-hour chronology, and pins
+the year-21 CLM restart and CASA bundle. Sand fraction comes from the pinned
+CLM surface dataset and follows CLM's `20SL_8.5m` remapping of its ten input
+texture layers; it is not filled with the CLM5BGC placeholder.
+
+```bash
+$CLM5BGC_PYTHON stage_native_forcing.py \
+  --annual-root "$CLIMALAND_CASA_CLM5BGC_ANNUAL_BUNDLE" \
+  --clm-restart "$CLIMALAND_CASA_CLM5BGC_CLM_RESTART" \
+  --surface-dataset "$CLIMALAND_CASA_CLM5BGC_SURFACE_DATASET" \
+  --sites "$CLIMALAND_CASA_CLM5BGC_SITES" \
+  --casa-litter-manifest "$CLIMALAND_CASA_CLM5BGC_ANNUAL_LITTER_MANIFEST" \
+  --site-provider native_site_provider.jl \
+  --output "$CLIMALAND_CASA_CLM5BGC_NATIVE_INPUTS"
+
+$JULIA --project=../../../.buildkite --startup-file=no \
+  stage_native_restart.jl \
+  --forcing-manifest \
+    "$CLIMALAND_CASA_CLM5BGC_NATIVE_INPUTS/native_forcing_cycle_manifest.json" \
+  --output "$CLIMALAND_CASA_CLM5BGC_NATIVE_INPUTS/initial_restart"
+```
+
+The workflow rejects a launch unless the staged annual manifest, CASA litter
+manifest, and CLM restart SHA-256 values match the corresponding accepted
+issue #89 evidence exactly.
+
+The checked-in production provider uses the real CASA parameters and daily
+drivers, the half-hour atmospheric and radiative series, prescribed CLM FPI
+and anoxia, and the shared 20-layer CLM geometry. Canonical site coordinates
+and sand fractions are derived from the pinned CLM surface dataset. Coordinates
+are retained as site-identity metadata; the solver uses the exact Cartesian
+vertical column so the authoritative CLM interfaces remain bitwise unchanged.
+The restart stager converts the pinned CLM pool,
+temperature, liquid-water, ice, and active-layer-memory state and the CASA
+plant checkpoint into four standard ClimaLand HDF5 states, then verifies the
+round trip.
+
+Populate a copy of `relaxation_config.template.json` with the staged manifest,
+restart bundle, accepted issue #89 report, and their real SHA-256 digests, then
+set:
 
 ```bash
 export CLIMALAND_CASA_CLM5BGC_RELAXATION_CONFIG=/path/to/config.json
@@ -136,10 +221,12 @@ missing year is submitted to the runner. Any changed checksum, chronology,
 aggregation, policy, restart handoff, convergence report, or production
 boundary stops validation.
 
-Synthetic contract tests run with:
+Contract and restart-staging tests run with:
 
 ```bash
 $CLM5BGC_PYTHON experiments/integrated/casa_clm5bgc_relaxation/test_workflow.py -v
+$JULIA --project=.buildkite --startup-file=no \
+  experiments/integrated/casa_clm5bgc_relaxation/test_stage_native_restart.jl
 ```
 
 These tests deliberately exercise continuation, non-convergence, production

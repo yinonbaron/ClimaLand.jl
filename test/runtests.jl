@@ -112,12 +112,25 @@ end
 @safetestset "CASA-CLM5BGC annual hybrid reductions" begin
     include("integrated/casa_clm5bgc_annual_hybrid.jl")
 end
+@safetestset "CASA-CLM5BGC annual runner contracts" begin
+    include("clm5bgc_reference/casa_hybrid_annual/test_annual_runner.jl")
+end
 @safetestset "CASA-CLM5BGC ten-day runner contracts" begin
     include("clm5bgc_reference/casa_hybrid_ten_day_gate/test_ten_day_runner.jl")
 end
 @safetestset "CASA-CLM5BGC native year runner contract" begin
     include(
         "../experiments/integrated/casa_clm5bgc_relaxation/test_native_year_runner.jl",
+    )
+end
+@safetestset "CASA-CLM5BGC local phase split contracts" begin
+    include(
+        "../experiments/integrated/casa_clm5bgc_relaxation/test_local_phase_split.jl",
+    )
+end
+@safetestset "CASA-CLM5BGC native restart stager contracts" begin
+    include(
+        "../experiments/integrated/casa_clm5bgc_relaxation/test_stage_native_restart.jl",
     )
 end
 @safetestset "CASA to CLM5BGC litter tape" begin
@@ -151,6 +164,9 @@ end
 end
 @safetestset "Soil parameterization tests" begin
     include("standalone/Soil/soil_parameterizations.jl")
+end
+@safetestset "Local conservative soil phase change" begin
+    include("standalone/Soil/local_phase_change.jl")
 end
 @safetestset "Soil 3D domain tests" begin
     include("standalone/Soil/soil_test_3d.jl")

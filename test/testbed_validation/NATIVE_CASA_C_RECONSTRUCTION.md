@@ -1,5 +1,11 @@
 # Native CASA-C reconstruction
 
+Before running commands, load the shared external paths:
+
+```sh
+. test/testbed_validation/reference_env.sh
+```
+
 `native_casa_c_reconstruction.jl` implements issue 28 as a four-stage native
 ClimaLand run:
 
@@ -28,10 +34,10 @@ Run from the repository root:
 ```sh
 julia --startup-file=no --project=test \
   test/testbed_validation/native_casa_c_reconstruction.jl \
-  ../biogeochem_testbed \
-  ../INPUT_GSWP3_CLM5dev110_hist \
-  ../casa_c_reconstruction_issue22/archive_predecessor \
-  ../native_casa_c_reconstruction_issue28
+  $BIOGEOCHEM_TESTBED_SOURCE \
+  $BIOGEOCHEM_TESTBED_DATA_DIR/INPUT_GSWP3_CLM5dev110_hist \
+  $BIOGEOCHEM_TESTBED_RUN_DIR/casa_c_reconstruction_issue22/archive_predecessor \
+  $BIOGEOCHEM_TESTBED_RUN_DIR/native_casa_c_reconstruction_issue28
 ```
 
 The output contains a native checkpoint and workflow manifest for every

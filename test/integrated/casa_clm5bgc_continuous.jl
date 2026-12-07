@@ -55,6 +55,14 @@ function continuous_fluxes(model, Y, p, t)
     )
 end
 
+function carbon_budget_residuals(p)
+    return StaticArrays.SVector(
+        abs(p.casa_plant_carbon_budget_residual[]),
+        abs(p.clm5bgc_soil_carbon_budget_residual[]),
+        abs(p.coupled_carbon_budget_residual[]),
+    )
+end
+
 function continuous_algorithm()
     return CTS.IMEXAlgorithm(
         CTS.ARS111(),
@@ -98,6 +106,8 @@ function run_continuous(model, initial, start_time, stop_time, dt)
         save_everystep = false,
     )
     cumulative_fluxes = zeros(FT, 5)
+    minimum_pool = minimum(state_values(model, integrator.u))
+    maximum_budget_residuals = carbon_budget_residuals(integrator.p)
     step_count = round(Int, (stop_time - start_time) / dt)
     for _ in 1:step_count
         rates = continuous_fluxes(
@@ -108,8 +118,20 @@ function run_continuous(model, initial, start_time, stop_time, dt)
         )
         cumulative_fluxes .+= FT(dt) .* rates
         CTS.step!(integrator)
+        minimum_pool =
+            min(minimum_pool, minimum(state_values(model, integrator.u)))
+        maximum_budget_residuals = max.(
+            maximum_budget_residuals,
+            carbon_budget_residuals(integrator.p),
+        )
     end
-    return copy(integrator.u), cumulative_fluxes, integrator.p
+    return (
+        state = copy(integrator.u),
+        cumulative_fluxes,
+        cache = integrator.p,
+        minimum_pool,
+        maximum_budget_residuals,
+    )
 end
 
 function all_pools_nonnegative(model, Y, tolerance)
@@ -122,6 +144,11 @@ function all_pools_nonnegative(model, Y, tolerance)
         end
     end
     return true
+end
+
+function test_continuous_acceptance(result, ::Type{FT}) where {FT}
+    @test result.minimum_pool >= -FT(1e-12)
+    @test maximum(result.maximum_budget_residuals) <= FT(1e-18)
 end
 
 function continuous_checkpoint_path(output_dir)
@@ -196,22 +223,15 @@ end
     @test abs(p.coupled_carbon_budget_residual[]) <= FT(1e-18)
 
     stop_time = FT(2 * 86400)
-    final, _, final_p = run_continuous(
+    result = run_continuous(
         model,
         copy(Y),
         zero(FT),
         stop_time,
         FT(1800),
     )
-    @test all_pools_nonnegative(model, final, FT(1e-12))
-    @test all(
-        isfinite,
-        (
-            final_p.casa_plant_carbon_budget_residual[],
-            final_p.clm5bgc_soil_carbon_budget_residual[],
-            final_p.coupled_carbon_budget_residual[],
-        ),
-    )
+    test_continuous_acceptance(result, FT)
+    @test all_pools_nonnegative(model, result.state, FT(1e-12))
 end
 
 @testset "CASA-CLM5BGC continuous restart equivalence" begin
@@ -225,21 +245,24 @@ end
     stop_time = FT(2) * midpoint
     dt = FT(1800)
 
-    uninterrupted, _, _ =
+    uninterrupted =
         run_continuous(model, copy(Y), zero(FT), stop_time, dt)
-    first_half, _, _ =
+    first_half =
         run_continuous(model, copy(Y), zero(FT), midpoint, dt)
+    test_continuous_acceptance(uninterrupted, FT)
+    test_continuous_acceptance(first_half, FT)
 
     mktempdir() do output_dir
-        ClimaLand.save_checkpoint(first_half, midpoint, output_dir; model)
+        ClimaLand.save_checkpoint(first_half.state, midpoint, output_dir; model)
         restored, restored_time = ClimaLand.read_checkpoint(
             continuous_checkpoint_path(output_dir);
             model,
         )
-        restarted, _, _ =
+        restarted =
             run_continuous(model, restored, restored_time, stop_time, dt)
-        @test state_values(model, restarted) ==
-              state_values(model, uninterrupted)
+        test_continuous_acceptance(restarted, FT)
+        @test state_values(model, restarted.state) ==
+              state_values(model, uninterrupted.state)
     end
 end
 
@@ -255,9 +278,10 @@ end
     runs = map(timesteps) do dt
         run_continuous(model, copy(Y), zero(FT), stop_time, dt)
     end
+    foreach(run -> test_continuous_acceptance(run, FT), runs)
 
-    stock_values = map(run -> state_values(model, run[1]), runs)
-    flux_values = map(run -> run[2], runs)
+    stock_values = map(run -> state_values(model, run.state), runs)
+    flux_values = map(run -> run.cumulative_fluxes, runs)
     stock_errors = [
         sum(abs, stock_values[index] - stock_values[index + 1]) for
         index in 1:2
@@ -281,7 +305,7 @@ end
     )
     fixed_difference = sum(
         abs,
-        state_values(model, runs[end][1]) -
+        state_values(model, runs[end].state) -
         state_values(fixed_model, fixed_final),
     )
     @info "CASA-CLM5BGC temporal-mode comparison" stock_errors flux_errors fixed_difference

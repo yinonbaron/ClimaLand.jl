@@ -1,5 +1,11 @@
 # Native MIMICS-CN reconstruction
 
+Before running commands, load the shared external paths:
+
+```sh
+. test/testbed_validation/reference_env.sh
+```
+
 `native_mimics_cn_reconstruction.jl` implements issue 31 with the exact
 MIMICS setup selected by issue 43. Every stage uses the unchanged
 `pftlookup_LIDET-MIM-REV_CN_desorb2xKO4_micCN_FI30.csv` table (SHA-256
@@ -44,11 +50,11 @@ run on the 37 stratified selected cells:
 ```sh
 julia --startup-file=no --project=test \
   test/testbed_validation/selected_mimics_cn_validation.jl \
-  ../biogeochem_testbed \
-  ../mimics_cn_reconstruction_issue25/bundled_ko4_fi30 \
-  ../mimics_cn_reconstruction_issue25/bundled_ko4_fi30/build/casaclm_mimics-cn_corpse \
-  /tmp/mimics-cn-selected \
-  /tmp/native-mimics-cn-selected
+  $BIOGEOCHEM_TESTBED_SOURCE \
+  $BIOGEOCHEM_TESTBED_RUN_DIR/mimics_cn_reconstruction_issue25/bundled_ko4_fi30 \
+  $BIOGEOCHEM_TESTBED_RUN_DIR/mimics_cn_reconstruction_issue25/bundled_ko4_fi30/build/casaclm_mimics-cn_corpse \
+  $BIOGEOCHEM_TESTBED_RUN_DIR/mimics-cn-selected \
+  $BIOGEOCHEM_TESTBED_RUN_DIR/native-mimics-cn-selected
 ```
 
 The selected run packs the noncontiguous global cells into a 37 by 1 Fortran
@@ -169,10 +175,10 @@ Run from the repository root after the issue-43 Fortran reference completes:
 ```sh
 julia --startup-file=no --project=test \
   test/testbed_validation/native_mimics_cn_reconstruction.jl \
-  ../biogeochem_testbed \
-  ../INPUT_GSWP3_CLM5dev110_hist \
-  ../mimics_cn_reconstruction_issue25/bundled_ko4_fi30 \
-  ../native_mimics_cn_reconstruction_issue31
+  $BIOGEOCHEM_TESTBED_SOURCE \
+  $BIOGEOCHEM_TESTBED_DATA_DIR/INPUT_GSWP3_CLM5dev110_hist \
+  $BIOGEOCHEM_TESTBED_RUN_DIR/mimics_cn_reconstruction_issue25/bundled_ko4_fi30 \
+  $BIOGEOCHEM_TESTBED_RUN_DIR/native_mimics_cn_reconstruction_issue31
 ```
 
 Boundary comparisons cover CASA plant C/N, CWD C/N, ecosystem mineral N, and

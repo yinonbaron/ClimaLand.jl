@@ -1,5 +1,11 @@
 # Native MIMICS-C reconstruction
 
+Before running commands, load the shared external paths:
+
+```sh
+. test/testbed_validation/reference_env.sh
+```
+
 `native_mimics_c_reconstruction.jl` implements issue 29 as the three-stage
 native ClimaLand workflow selected by the issue-23 Fortran investigation:
 
@@ -21,10 +27,10 @@ Run from the repository root:
 ```sh
 julia --startup-file=no --project=test \
   test/testbed_validation/native_mimics_c_reconstruction.jl \
-  ../biogeochem_testbed \
-  ../INPUT_GSWP3_CLM5dev110_hist \
-  ../mimics_c_reconstruction_issue23/archive_predecessor \
-  ../native_mimics_c_reconstruction_issue29
+  $BIOGEOCHEM_TESTBED_SOURCE \
+  $BIOGEOCHEM_TESTBED_DATA_DIR/INPUT_GSWP3_CLM5dev110_hist \
+  $BIOGEOCHEM_TESTBED_RUN_DIR/mimics_c_reconstruction_issue23/archive_predecessor \
+  $BIOGEOCHEM_TESTBED_RUN_DIR/native_mimics_c_reconstruction_issue29
 ```
 
 The output contains a checkpoint and manifest for prespin, spin, and history,

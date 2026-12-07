@@ -21,6 +21,31 @@
   },
   "initial_time_seconds": 0,
   "issue": 93,
+  "local_phase_change_policy": {
+    "bound_constraint_policy": "finite_endpoint_variational_inequality",
+    "complementarity_policy": "exact_bound_equality_and_oriented_nonnegative_multiplier",
+    "depth_weighted_variational_inequality_diagnostics": {
+      "commit_order": "after_result_certificate_water_and_energy_validation",
+      "complementarity_reaction_quantity": "discrete_residual_F_equals_q_minus_dt_times_phase_source",
+      "layer_orientation": "bottom_up",
+      "mass_scale": "rho_l_kg_m3_times_layer_thickness_m",
+      "phase_transfer_quantity": "phase_transfer_liquid_fraction_q",
+      "scope": "accepted_variational_inequality_events_only",
+      "sign_convention": "positive_q_and_F_are_freezing",
+      "units": "kg_liquid_water_equivalent_m-2"
+    },
+    "energy_policy": "fixed_internal_energy",
+    "enabled": true,
+    "execution": "cpu_only_scalar_bound_constrained_bisection",
+    "iteration_limit_policy": "twice_floating_point_precision_bits",
+    "method": "local_conservative_backward_euler",
+    "phase_source": "ClimaLand.Soil.phase_change_source",
+    "representability_policy": "adjacent_finite_opposite_sign_bracket_minimum_residual_endpoint",
+    "root_solver": "deterministic_bisection_for_interior_roots",
+    "splitting": "first_order_lie_after_accepted_nonphase_ars111_step",
+    "tolerance_policy": "16eps_scale_aware_transfer_and_residual",
+    "water_policy": "fixed_water_equivalent_storage"
+  },
   "model_policy": {
     "carbon_model": "CASAPlantCLM5BGCSoilModel",
     "fixed_interval_relation": "measured_difference",
@@ -35,6 +60,7 @@
     "daily_budget_absolute_tolerance_kgC_m2": 1e-10,
     "minimum_pool_tolerance_kgC_m3": -5e-11
   },
+  "production_timestep_selected": false,
   "relaxation_policy": {
     "consecutive_converged_years": 3,
     "flux_relative_drift_threshold": 0.001,
@@ -56,5 +82,12 @@
     "semiarid_drydown",
     "wet_tropical",
     "boreal_permafrost"
-  ]
+  ],
+  "time_stepping": {
+    "forcing_interval_seconds": 1800,
+    "integration_timestep_seconds": 1800,
+    "imex_algorithm": "ARS111",
+    "jacobian_update_policy": "every_newton_iteration",
+    "newton_max_iterations": 3
+  }
 }

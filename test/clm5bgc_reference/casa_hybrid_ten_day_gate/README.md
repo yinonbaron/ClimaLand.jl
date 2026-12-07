@@ -28,7 +28,11 @@ report, derives the inventory envelope from layer thickness, checks
 nonnegativity and both budget envelopes, verifies all ten daily handoffs, and
 requires an exact standard ClimaLand checkpoint restart at record 240. The
 acceptance report identifies each site/pool's worst error and step/day plus the
-worst respiration, inventory, budget, and minimum-pool records per site.
+worst respiration, inventory, budget, and minimum-pool records per site. Budget
+output preserves the raw inventory residual and the signed cumulative numerical
+transport adjustment derived from the per-step soil budget residual. Acceptance
+uses their reconciled absolute residual while independently requiring every
+per-step residual to remain within the pinned budget envelope.
 
 ## Stage and run the real gate
 
@@ -41,14 +45,31 @@ input against the pinned CASA tape, writes the explicit gate clock variables,
 and emits `ten_day_driver_manifest.json`.
 
 ```bash
-$CLM5BGC_PYTHON stage_ten_day_driver.py \
-  --source-manifest /path/to/ten_day_fortran_source_manifest.json \
-  --output /path/to/ten_day_gate
+ROOT=/work/yinonmb/climaland-casa-clm5bgc
+MANIFEST=/path/to/accepted/casa_litter_tape_manifest.toml
+RESTART=/gpfs01/work/yinonmb/CESM2/scratch/CLM5REF_BgcCrop_f19/run/CLM5REF_BgcCrop_f19.clm2.r.0021-01-01-00000.nc
 
+bash ../casa_forced_case/create_case.sh --days 10 \
+  --case CLM5BGCREF_f19_casa_forced_10d --manifest "$MANIFEST"
+
+# Run this only after the PBS case completes successfully.
+$CLM5BGC_PYTHON ../casa_forced_case/package_forced_reference.py ten-day \
+  --rundir "$CESM_SCRATCH/CLM5BGCREF_f19_casa_forced_10d/run" \
+  --case CLM5BGCREF_f19_casa_forced_10d \
+  --casa-manifest "$MANIFEST" \
+  --forcing-provenance "$CLM5REF_ROOT/cases/CLM5BGCREF_f19_casa_forced_10d/casa_litter_forcing_provenance.json" \
+  --restart "$RESTART" \
+  --output "$ROOT/issue88_ten_day_fortran_source"
+
+$CLM5BGC_PYTHON stage_ten_day_driver.py \
+  --source-manifest "$ROOT/issue88_ten_day_fortran_source/ten_day_fortran_source_manifest.json" \
+  --output "$ROOT/issue88_ten_day_gate"
+
+export CLIMALAND_CASA_CLM5BGC_TWO_DAY_BUNDLE="$ROOT/issue86_two_day_bundle"
 julia --project=.buildkite run_ten_day_hybrid.jl \
-  --gate-root /path/to/ten_day_gate \
-  --provider /path/to/issue87_provider.jl \
-  --two-day-report /path/to/casa_clm5bgc_two_day_hybrid_report.toml \
+  --gate-root "$ROOT/issue88_ten_day_gate" \
+  --provider ../casa_forced_case/production_site_provider.jl \
+  --two-day-report "$ROOT/issue87_two_day_hybrid/casa_clm5bgc_two_day_hybrid_report.toml" \
   --python "$CLM5BGC_PYTHON"
 ```
 

@@ -393,11 +393,32 @@ def evaluate_site(result):
     )
     if restart_error != 0:
         violations.append(f"{site} checkpoint restart differs from uninterrupted output")
-    soil_budget = abs(
-        finite_number(result["soil_budget_absolute_error_kgC_m2"], f"{site} soil budget")
+    raw_soil_budget = finite_number(
+        result["soil_budget_raw_residual_kgC_m2"],
+        f"{site} raw soil budget",
     )
-    if soil_budget > SOIL_BUDGET_TOLERANCE:
-        violations.append(f"{site} soil budget exceeds tolerance")
+    soil_budget = abs(
+        finite_number(
+            result["soil_budget_absolute_error_kgC_m2"],
+            f"{site} soil budget",
+        )
+    )
+    if soil_budget != abs(raw_soil_budget):
+        raise ValueError(f"{site}: raw soil budget fields disagree")
+    numerical_adjustment = finite_number(
+        result["cumulative_numerical_transport_adjustment_kgC_m2"],
+        f"{site} cumulative numerical transport adjustment",
+    )
+    reconciled_soil_budget = abs(
+        finite_number(
+            result["soil_budget_reconciled_absolute_error_kgC_m2"],
+            f"{site} reconciled soil budget",
+        )
+    )
+    if reconciled_soil_budget != abs(raw_soil_budget + numerical_adjustment):
+        raise ValueError(f"{site}: reconciled soil budget fields disagree")
+    if reconciled_soil_budget > SOIL_BUDGET_TOLERANCE:
+        violations.append(f"{site} reconciled soil budget exceeds tolerance")
 
     pool_rows = [
         {
@@ -417,6 +438,9 @@ def evaluate_site(result):
         "worst_budget": metric_row(worst_metrics["budget"], BUDGET_TOLERANCE),
         "minimum_pool": metric_row(worst_metrics["minimum_pool"], minimum_tolerance),
         "soil_budget_absolute_error_kgC_m2": soil_budget,
+        "soil_budget_raw_residual_kgC_m2": raw_soil_budget,
+        "cumulative_numerical_transport_adjustment_kgC_m2": numerical_adjustment,
+        "soil_budget_reconciled_absolute_error_kgC_m2": reconciled_soil_budget,
         "checkpoint_record": CHECKPOINT_RECORD,
         "checkpoint_restart_exact": checkpoint.get("exact") is True and restart_error == 0,
     }

@@ -5,7 +5,7 @@
 # another machine; the defaults are the locations on chemfarm2020 where the
 # existing CLM5 soil reference (CLM5REF_*) was produced.
 
-: "${CLM5REF_ROOT:=/gpfs01/home/yinonmb/clm5_soil_reference}"
+: "${CLM5REF_ROOT:=/work/yinonmb/clm5_soil_reference}"
 : "${CESMROOT:=/gpfs01/home/yinonmb/my_cesm_sandbox}"
 : "${CESM_SCRATCH:=/gpfs01/work/yinonmb/CESM2/scratch}"
 : "${CESM_INPUTDATA:=/gpfs01/work/yinonmb/CESM2/inputdata}"

@@ -1,5 +1,11 @@
 # CASA-CN archive reconstruction
 
+Before running commands, load the shared external paths:
+
+```sh
+. test/testbed_validation/reference_env.sh
+```
+
 `casa_cn_reconstruction.jl` implements issue 24 as one resumable, full-grid
 Fortran workflow from reconstructed prespin inputs through the 1901--2014
 history:
@@ -27,7 +33,7 @@ Run the bounded search from the ClimaLand checkout:
 ```sh
 julia --startup-file=no --project=.buildkite \
   test/testbed_validation/casa_cn_reconstruction.jl search \
-  ../biogeochem_testbed .. ../casa_cn_reconstruction_issue24
+  $BIOGEOCHEM_TESTBED_SOURCE $BIOGEOCHEM_TESTBED_DATA_DIR $BIOGEOCHEM_TESTBED_RUN_DIR/casa_cn_reconstruction_issue24
 ```
 
 The runner records carbon and nitrogen restart hashes and area-weighted pool
@@ -62,7 +68,7 @@ report without rerunning the model:
 ```sh
 julia --startup-file=no --project=.buildkite \
   test/testbed_validation/casa_cn_reconstruction.jl report-case \
-  .. ../casa_cn_reconstruction_issue24 archive_predecessor
+  $BIOGEOCHEM_TESTBED_DATA_DIR $BIOGEOCHEM_TESTBED_RUN_DIR/casa_cn_reconstruction_issue24 archive_predecessor
 ```
 
 ## Result
@@ -137,4 +143,4 @@ the search report SHA-256 is
 
 The counterfactual restart, terminal spin checkpoint, per-pool comparison, and
 full annual global time series remain outside this repository under
-`../casa_cn_reconstruction_issue24/passive_cn_counterfactual`.
+`$BIOGEOCHEM_TESTBED_RUN_DIR/casa_cn_reconstruction_issue24/passive_cn_counterfactual`.

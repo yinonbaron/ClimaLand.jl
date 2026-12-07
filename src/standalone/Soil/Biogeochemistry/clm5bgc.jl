@@ -83,6 +83,30 @@ labels. Indexes the per-pathway heterotrophic respiration diagnostic.
 """
 const TRANSITION_NAMES =
     (:L1S1, :L2S1, :L3S2, :S1S2, :S1S3, :S2S1, :S2S3, :S3S1, :CWDL2, :CWDL3)
+const CASCADE_DONOR_POOLS = (
+    I_LITTER_METABOLIC,
+    I_LITTER_CELLULOSE,
+    I_LITTER_LIGNIN,
+    I_SOIL_ACTIVE,
+    I_SOIL_ACTIVE,
+    I_SOIL_SLOW,
+    I_SOIL_SLOW,
+    I_SOIL_PASSIVE,
+    I_CWD,
+    I_CWD,
+)
+const CASCADE_RECEIVER_POOLS = (
+    I_SOIL_ACTIVE,
+    I_SOIL_ACTIVE,
+    I_SOIL_SLOW,
+    I_SOIL_SLOW,
+    I_SOIL_PASSIVE,
+    I_SOIL_ACTIVE,
+    I_SOIL_PASSIVE,
+    I_SOIL_ACTIVE,
+    I_LITTER_CELLULOSE,
+    I_LITTER_LIGNIN,
+)
 
 """
     CLM5BGCSoilModelParameters{FT}
@@ -91,6 +115,10 @@ Parameters of the CLM5BGC decomposition rate modifiers. Defaults are the
 reference configuration's values: `q10_mr`, `froz_q10`, `minpsi_hr` and
 `maxpsi_hr` from CLM5's parameter file, and `decomp_depth_efolding` from the
 `clm5_0` namelist defaults.
+
+The turnover defaults preserve the values obtained when CLM5BGC evaluates its
+default-real `1./rate` source expressions and promotes them to `r8`; its
+parameter-file alternatives are inactive in the reference branch.
 
 The temperature modifier uses the Q10 form (`use_century_tfunc = .false.`)
 rescaled by a constant so that it matches the original CENTURY hyperbolic
@@ -122,17 +150,17 @@ Base.@kwdef struct CLM5BGCSoilModelParameters{FT <: AbstractFloat}
     "Days per year of the reference calendar (`NO_LEAP`)"
     days_per_year::FT = FT(365)
     "Turnover time (yr) of the metabolic litter pool (`tau_l1`)"
-    turnover_time_litter_metabolic::FT = FT(1) / FT(18.5)
+    turnover_time_litter_metabolic::FT = FT(0.0540540553629398)
     "Turnover time (yr) of the cellulose and lignin litter pools (`tau_l2_l3`)"
-    turnover_time_litter_cellulose_lignin::FT = FT(1) / FT(4.9)
+    turnover_time_litter_cellulose_lignin::FT = FT(0.204081624746323)
     "Fragmentation time (yr) of coarse woody debris (`tau_cwd`)"
-    turnover_time_cwd::FT = FT(1) / FT(0.3)
+    turnover_time_cwd::FT = FT(3.33333325386047)
     "Turnover time (yr) of the active soil pool (`tau_s1`)"
-    turnover_time_soil_active::FT = FT(1) / FT(7.3)
+    turnover_time_soil_active::FT = FT(0.136986300349236)
     "Turnover time (yr) of the slow soil pool (`tau_s2`)"
-    turnover_time_soil_slow::FT = FT(1) / FT(0.2)
+    turnover_time_soil_slow::FT = FT(5.0)
     "Turnover time (yr) of the passive soil pool (`tau_s3`)"
-    turnover_time_soil_passive::FT = FT(1) / FT(0.0045)
+    turnover_time_soil_passive::FT = FT(222.222229003906)
     "Respired fraction of the metabolic-litter to active-soil transition"
     respired_fraction_l1s1::FT = FT(0.55)
     "Respired fraction of the cellulose-litter to active-soil transition"
@@ -383,7 +411,7 @@ Base.length(geometry::LayerGeometry) = length(geometry.thickness)
 @inline zisoi(geometry::LayerGeometry, j::Int) = geometry.interface_depth[j + 1]
 
 """
-    CLM5BGCSoilModel{FT}(; parameters, drivers, domain, temporal_mode)
+    CLM5BGCSoilModel{FT}(; parameters, drivers, domain, temporal_mode, geometry)
 
 CLM5's vertically resolved, CENTURY-style soil biogeochemistry. Unlike the
 bulk `CASASoilModel`, `MIMICSSoilModel` and `CORPSESoilModel`, its pools are
@@ -393,6 +421,10 @@ a sibling of `SoilCO2Model`.
 `temporal_mode = LegacyDaily()` replicates CLM's discrete sequence at its own
 step size and operator order; `ContinuousRate()` hands the same
 discretization to ClimaLand's timestepper.
+
+Pass an explicit `geometry` when its layer thicknesses are authoritative input
+data. The constructor requires its cumulative interfaces to match the domain
+faces exactly and retains the supplied thickness representation.
 """
 struct CLM5BGCSoilModel{FT, PS, D, DR, TM} <:
        Biogeochemistry.AbstractSoilBiogeochemistryModel{FT}
@@ -415,18 +447,29 @@ function CLM5BGCSoilModel{FT}(;
     drivers::PrescribedDrivers,
     domain::ClimaLand.Domains.AbstractDomain{FT},
     temporal_mode::AbstractTemporalMode = LegacyDaily(),
+    geometry::Union{LayerGeometry{FT}, Nothing} = nothing,
     bedrock_layer::Union{Int, Nothing} = nothing,
 ) where {FT}
     haskey(domain.space, :subsurface) || error(
         "CLM5BGC pools are subsurface variables; the domain must have a subsurface space.",
     )
     thicknesses = domain_layer_thicknesses(domain)
-    geometry = layer_geometry(
-        thicknesses;
-        bedrock_layer = isnothing(bedrock_layer) ? length(thicknesses) :
-                        bedrock_layer,
-    )
-    args = (parameters, domain, geometry, drivers, temporal_mode)
+    model_geometry = if isnothing(geometry)
+        layer_geometry(
+            thicknesses;
+            bedrock_layer = isnothing(bedrock_layer) ? length(thicknesses) :
+                            bedrock_layer,
+        )
+    else
+        domain_layer_interfaces(domain) == layer_interfaces(geometry.thickness) || error(
+            "geometry interfaces must match the domain faces exactly.",
+        )
+        if !isnothing(bedrock_layer) && bedrock_layer != geometry.bedrock_layer
+            error("bedrock_layer must match the explicit geometry.")
+        end
+        geometry
+    end
+    args = (parameters, domain, model_geometry, drivers, temporal_mode)
     return CLM5BGCSoilModel{
         FT,
         typeof(parameters),
@@ -438,6 +481,15 @@ function CLM5BGCSoilModel{FT}(;
     )
 end
 
+function domain_layer_interfaces(domain)
+    face_z = Array(
+        parent(
+            ClimaCore.Fields.coordinate_field(domain.space.subsurface_face).z,
+        ),
+    )
+    return vec(view(reshape(face_z, size(face_z, 1), :), :, 1))
+end
+
 """
     domain_layer_thicknesses(domain)
 
@@ -445,13 +497,7 @@ Read the layer thicknesses back off a domain's face coordinates, in CLM's
 surface-downward order. ClimaLand orders subsurface fields bottom-up.
 """
 function domain_layer_thicknesses(domain)
-    face_z = Array(
-        parent(
-            ClimaCore.Fields.coordinate_field(domain.space.subsurface_face).z,
-        ),
-    )
-    faces = vec(view(reshape(face_z, size(face_z, 1), :), :, 1))
-    return reverse(diff(faces))
+    return reverse(diff(domain_layer_interfaces(domain)))
 end
 
 """
@@ -496,20 +542,22 @@ ClimaLand.auxiliary_vars(::CLM5BGCSoilModel) = (
     :heterotrophic_respiration,
     :transported_carbon_input,
     :direct_carbon_input,
+    :legacy_transport_source,
     :transport_source,
     :face_diffusivity,
 )
 ClimaLand.auxiliary_types(::CLM5BGCSoilModel{FT}) where {FT} = (
     ntuple(_ -> FT, 9)...,
-    StaticArrays.SVector{N_POOLS + N_TRANSITIONS, FT},
+    StaticArrays.SVector{N_POOLS + 2 * N_TRANSITIONS, FT},
     FT,
+    StaticArrays.SVector{N_POOLS, FT},
     StaticArrays.SVector{N_POOLS, FT},
     StaticArrays.SVector{N_POOLS, FT},
     FT,
     FT,
 )
 ClimaLand.auxiliary_domain_names(model::CLM5BGCSoilModel) =
-    (ntuple(_ -> :subsurface, 14)..., :subsurface_face)
+    (ntuple(_ -> :subsurface, 15)..., :subsurface_face)
 
 """
     remap_initial_below_bedrock!(Y, model)
@@ -519,10 +567,7 @@ into the deepest active layer and zero the excluded layers. This is an
 initialization action: litter routing and transport prevent excluded layers
 from being populated later, so it must not be repeated during cache updates.
 """
-function remap_initial_below_bedrock!(
-    Y,
-    model::CLM5BGCSoilModel{FT},
-) where {FT}
+function remap_initial_below_bedrock!(Y, model::CLM5BGCSoilModel{FT}) where {FT}
     geometry = model.geometry
     bedrock = geometry.bedrock_layer
     n = length(geometry)
@@ -870,7 +915,7 @@ immobilization; mineralizing ones are not, exactly as the reference does.
 Carbon is conserved by construction: the pool tendencies sum to minus the
 total respiration.
 """
-@inline function cascade_fluxes(
+@inline function cascade_flux_bundle(
     parameters::CLM5BGCSoilModelParameters{FT},
     sand_fraction,
     c_litter_metabolic,
@@ -909,24 +954,35 @@ total respiration.
     respiration = ntuple(Val(N_TRANSITIONS)) do index
         cascade[index].respired_fraction * losses[index]
     end
+    transfers = ntuple(Val(N_TRANSITIONS)) do index
+        (one(FT) - cascade[index].respired_fraction) * losses[index]
+    end
 
     tendencies = ntuple(Val(N_POOLS)) do pool
         sum(ntuple(Val(N_TRANSITIONS)) do index
             transition = cascade[index]
             contribution = zero_flux
             if transition.donor == pool
-                contribution -= losses[index]
+                contribution -= respiration[index] + transfers[index]
             end
             if transition.receiver == pool
-                contribution += losses[index] - respiration[index]
+                contribution += transfers[index]
             end
             contribution
         end)
     end
 
-    return StaticArrays.SVector{N_POOLS + N_TRANSITIONS}(
+    return StaticArrays.SVector{N_POOLS + 2 * N_TRANSITIONS}(
         tendencies...,
         respiration...,
+        transfers...,
+    )
+end
+
+@inline function cascade_fluxes(args...)
+    bundle = cascade_flux_bundle(args...)
+    return StaticArrays.SVector{N_POOLS + N_TRANSITIONS}(
+        ntuple(index -> bundle[index], Val(N_POOLS + N_TRANSITIONS)),
     )
 end
 
@@ -947,6 +1003,36 @@ The ten per-pathway heterotrophic respiration rates packed into `fluxes` by
 @inline pathway_respiration(fluxes) = StaticArrays.SVector{N_TRANSITIONS}(
     ntuple(index -> fluxes[index + N_POOLS], Val(N_TRANSITIONS)),
 )
+
+@inline pathway_transfers(fluxes) = StaticArrays.SVector{N_TRANSITIONS}(
+    ntuple(
+        index -> fluxes[index + N_POOLS + N_TRANSITIONS],
+        Val(N_TRANSITIONS),
+    ),
+)
+
+@inline function legacy_source_increment(transported, fluxes, dt)
+    source = transported * dt
+    respiration = pathway_respiration(fluxes)
+    transfers = pathway_transfers(fluxes)
+    for index in 1:N_TRANSITIONS
+        donor = CASCADE_DONOR_POOLS[index]
+        source = StaticArrays.setindex(
+            source,
+            source[donor] - (respiration[index] + transfers[index]) * dt,
+            donor,
+        )
+    end
+    for index in 1:N_TRANSITIONS
+        receiver = CASCADE_RECEIVER_POOLS[index]
+        source = StaticArrays.setindex(
+            source,
+            source[receiver] + transfers[index] * dt,
+            receiver,
+        )
+    end
+    return source
+end
 
 """
     total_respiration(fluxes)
@@ -980,7 +1066,7 @@ function ClimaLand.make_update_aux(model::CLM5BGCSoilModel{FT}) where {FT}
             cache.depth_modifier *
             cache.anoxia_modifier
 
-        @. cache.cascade_fluxes = cascade_fluxes(
+        @. cache.cascade_fluxes = cascade_flux_bundle(
             parameters,
             cache.sand_fraction,
             state.c_litter_metabolic,
@@ -1274,10 +1360,10 @@ function interface_diffusivity!(
         (near > zero(FT) && far > zero(FT)) ?
         one(FT) / ((one(FT) - weight) / near + weight / far) : zero(FT)
     for j in 2:n
-        weight = (zisoi(geometry, j - 1) - geometry.node_depth[j - 1]) /
-                 geometry.node_spacing[j]
-        faces[n + 2 - j] =
-            harmonic(weight, diffusivity[j], diffusivity[j - 1])
+        weight =
+            (zisoi(geometry, j - 1) - geometry.node_depth[j - 1]) /
+            geometry.node_spacing[j]
+        faces[n + 2 - j] = harmonic(weight, diffusivity[j], diffusivity[j - 1])
     end
     return faces
 end
@@ -1295,7 +1381,9 @@ the reference's advective flux parameter is zero, so the Peclet numbers vanish
 and Patankar's `A` function is identically one.
 
 Carbon that would leak below bedrock is returned to the deepest transporting
-layer rather than lost, as the reference does.
+layer rather than lost, as the reference does. Although state and source fields
+use kg C m^-3, the solve is evaluated in the reference's native g C m^-3
+arithmetic domain and converted back after the bedrock redistribution.
 """
 function transport_solve!(
     concentration::AbstractVector{FT},
@@ -1310,6 +1398,7 @@ function transport_solve!(
     n = length(geometry)
     (a, b, c, r, solution, gamma) = workspace
     step = FT(dt)
+    mass_scale = FT(1000)
 
     a[1] = zero(FT)
     b[1] = one(FT)
@@ -1320,7 +1409,9 @@ function transport_solve!(
         a[j + 1] = -above[j]
         c[j + 1] = -below[j]
         b[j + 1] = -a[j + 1] - c[j + 1] + capacity
-        r[j + 1] = source[j] * capacity + capacity * concentration[j]
+        r[j + 1] =
+            (source[j] * mass_scale * geometry.thickness[j]) / step +
+            capacity * (concentration[j] * mass_scale)
     end
     a[n + 2] = -one(FT)
     b[n + 2] = one(FT)
@@ -1338,6 +1429,7 @@ function transport_solve!(
             geometry.thickness[bedrock]
         concentration[j] = zero(FT)
     end
+    concentration ./= mass_scale
     return nothing
 end
 
@@ -1590,10 +1682,11 @@ function make_legacy_step(
         state = getproperty(Y, name)
         fluxes = cache.cascade_fluxes
         transported = cache.transported_carbon_input
+        @. cache.legacy_transport_source =
+            legacy_source_increment(transported, fluxes, FT(dt))
         function transported_source(index)
             @. cache.transport_source =
-                FT(dt) *
-                (getindex(fluxes, index) + getindex(transported, index))
+                getindex(cache.legacy_transport_source, index)
             return cache.transport_source
         end
         transport!(Y, p, t, dt, transported_source)

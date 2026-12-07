@@ -1,3 +1,26 @@
+if !isdefined(@__MODULE__, :TestbedReferenceHarness)
+    include(
+        joinpath(
+            @__DIR__,
+            "..",
+            "..",
+            "testbed_validation",
+            "reference_harness.jl",
+        ),
+    )
+end
+if !isdefined(@__MODULE__, :GenerateSelectedCORPSEReference)
+    include(
+        joinpath(
+            @__DIR__,
+            "..",
+            "..",
+            "testbed_validation",
+            "generate_selected_corpse_reference.jl",
+        ),
+    )
+end
+
 module CASACheckpointProduction
 
 import SHA
@@ -17,13 +40,20 @@ include(
 const SelectedFixtures = TestbedSelectedCellFixtures
 const ReferenceCells = TestbedReferenceCellComparisons
 const SelectedCASA = TestbedSelectedCASAWorkflow
+const Harness =
+    getfield(parentmodule(@__MODULE__), :TestbedReferenceHarness)
+const FortranFixture =
+    getfield(parentmodule(@__MODULE__), :GenerateSelectedCORPSEReference)
 
 export CheckpointProductionConfig,
+    compare_plant_boundary,
     complete_schedule,
     load_checkpoint_config,
     main,
     prepare_checkpoint_fixture,
+    run_fortran_reference,
     run_checkpoint_production,
+    validate_handoff_reference,
     validate_checkpoint_assets,
     write_checkpoint_bundle_manifest
 
@@ -31,6 +61,37 @@ const SCHEMA = "climaland-casa-prehistorical-checkpoints"
 const SCHEMA_VERSION = 1
 const SOURCE_YEARS = 1901:2014
 const REQUIRED_SOURCE_COMMIT = "27ae1a0b673411642cd780ecad66d1c8f84e6a58"
+const FORTRAN_BOUNDARY_ATOL = 5.0e-3
+const FORTRAN_BOUNDARY_RTOL = 1.0e-3
+const FORTRAN_STAGES = (
+    (
+        name = "prespin",
+        loops = 100,
+        years = 1901:1901,
+        initialization = 0,
+        interval = 100,
+    ),
+    (
+        name = "accelerated_spin",
+        loops = 499,
+        years = 1901:1920,
+        initialization = 3,
+        interval = 9960,
+    ),
+    (
+        name = "normal_spin",
+        loops = 499,
+        years = 1901:1920,
+        initialization = 3,
+        interval = 9960,
+    ),
+)
+const PLANT_BOUNDARY_VARIABLES = (
+    "casapool%clabile" => :c_labile,
+    "casapool%cplant(LEAF)" => :c_leaf,
+    "casapool%cplant(WOOD)" => :c_wood,
+    "casapool%cplant(FROOT)" => :c_fine_root,
+)
 const CANONICAL_SITES = (
     (
         site_id = "temperate_freezethaw",
@@ -74,6 +135,7 @@ struct CheckpointProductionConfig
     source_commit::String
     data_root::String
     output_directory::String
+    fortran_reference_directory::String
     handoff_stage::Symbol
     driver_archive::DriverArchive
     sites::Vector{NamedTuple}
@@ -163,6 +225,14 @@ function load_checkpoint_config(path)
             required(parsed, "output_directory", "checkpoint config"),
             directory,
         ),
+        absolute_path(
+            required(
+                parsed,
+                "fortran_reference_directory",
+                "checkpoint config",
+            ),
+            directory,
+        ),
         handoff_stage,
         DriverArchive(
             archive_path,
@@ -181,6 +251,9 @@ function source_paths(config)
         soil = joinpath(grid, "gridinfo_soil_CLM5_GSWP3.csv"),
         casa_c_parameters = joinpath(grid, "pftlookup_igbp_updated4_exud0.csv"),
         phenology = joinpath(grid, "modis_phenology_wtundra.txt"),
+        perturbation = joinpath(grid, "co2delta_control.txt"),
+        accelerated_parameters =
+            joinpath(grid, "pftlookup_igbp_updated4_exud0AD.csv"),
         forcing = [
             joinpath(forcing, "met_$(year)_$(year).nc") for year in SOURCE_YEARS
         ],
@@ -210,7 +283,14 @@ function validate_checkpoint_assets(config::CheckpointProductionConfig)
         ArgumentError("the complete 1901-2014 forcing extraction is required"),
     )
     repository_inputs =
-        [paths.grid, paths.soil, paths.casa_c_parameters, paths.phenology]
+        [
+            paths.grid,
+            paths.soil,
+            paths.casa_c_parameters,
+            paths.accelerated_parameters,
+            paths.phenology,
+            paths.perturbation,
+        ]
     SelectedFixtures.verify_repository_inputs(
         config.source_root,
         config.source_commit,
@@ -297,6 +377,14 @@ function prepare_checkpoint_fixture(config::CheckpointProductionConfig)
             paths.phenology,
             joinpath(destination, basename(paths.phenology)),
         ),
+        "perturbation" => SelectedFixtures.copy_fixture_file(
+            paths.perturbation,
+            joinpath(destination, basename(paths.perturbation)),
+        ),
+        "accelerated_parameters" => SelectedFixtures.copy_fixture_file(
+            paths.accelerated_parameters,
+            joinpath(destination, basename(paths.accelerated_parameters)),
+        ),
     )
     manifest = fixture_manifest(config, files, validated.archive_members_sha256)
     return (; files, manifest)
@@ -316,6 +404,245 @@ function collection(config, fixture, sites = config.sites)
         TOML.parsefile(fixture.manifest),
         fixture.files,
     )
+end
+
+
+function fortran_inputs(config, fixture, selected_root, stage)
+    parameters =
+        stage.name == "accelerated_spin" ?
+        fixture.files["accelerated_parameters"] :
+        fixture.files["casa_c_parameters"]
+    inputs = [
+        Harness.workflow_input(
+            joinpath(selected_root, "grid.csv"),
+            "grid.csv",
+        ),
+        Harness.workflow_input(parameters, "casa_parameters.csv"),
+        Harness.workflow_input(fixture.files["phenology"], "phenology.txt"),
+        Harness.workflow_input(fixture.files["soil"], "soil.csv"),
+        Harness.workflow_input(
+            fixture.files["perturbation"],
+            "perturbation.txt",
+        ),
+    ]
+    append!(
+        inputs,
+        [
+            Harness.workflow_input(
+                joinpath(
+                    selected_root,
+                    "forcing",
+                    "met_$(year)_$(year).nc",
+                ),
+                "met_$(year)_$(year).nc";
+                mode = "symlink",
+            ) for year in stage.years
+        ],
+    )
+    if stage.name == "accelerated_spin"
+        push!(
+            inputs,
+            Harness.workflow_input(
+                "stage:prespin/casa_final.csv",
+                "casa_initial.csv",
+            ),
+        )
+    elseif stage.name == "normal_spin"
+        push!(
+            inputs,
+            Harness.workflow_input(
+                "stage:accelerated_spin/casa_final.csv",
+                "casa_initial.csv";
+                transform = "casa_passive_carbon_x10",
+            ),
+        )
+    end
+    return inputs
+end
+
+function write_fortran_stage_control(controls, points, stage)
+    control = Harness.write_smoke_control(
+        controls;
+        points,
+        daily_output = 0,
+        soil_model = 1,
+        loops = stage.loops,
+        initialization = stage.initialization,
+        years = (first(stage.years), last(stage.years)),
+        cycle = 1,
+        meteorology = "met_1901_1901.nc",
+        casa_initial = "casa_initial.csv",
+        netcdf_interval = stage.interval,
+    )
+    control_path = joinpath(controls, "$(stage.name).lst")
+    mv(control, control_path; force = true)
+    return control_path
+end
+
+function prepare_fortran_reference(config, fixture)
+    root = config.fortran_reference_directory
+    selected_root = joinpath(root, "selected_inputs")
+    forcing_root = joinpath(selected_root, "forcing")
+    controls = joinpath(root, "configuration", "controls")
+    mkpath(forcing_root)
+    mkpath(controls)
+    FortranFixture.write_fortran_grid(
+        fixture.files["grid"],
+        joinpath(selected_root, "grid.csv"),
+    )
+    for year in 1901:1920
+        FortranFixture.write_fortran_meteorology(
+            fixture.files["forcing"],
+            joinpath(forcing_root, "met_$(year)_$(year).nc");
+            selected_year = year,
+        )
+    end
+    stages = Dict{String, Any}[]
+    for stage in FORTRAN_STAGES
+        control_path = write_fortran_stage_control(
+            controls,
+            length(config.sites),
+            stage,
+        )
+        push!(
+            stages,
+            Dict(
+                "name" => stage.name,
+                "control" =>
+                    relpath(control_path, joinpath(root, "configuration")),
+                "outputs" => ["casa_final.csv", "casa_flux_final.csv"],
+                "input" =>
+                    fortran_inputs(config, fixture, selected_root, stage),
+            ),
+        )
+    end
+    workflow = Dict(
+        "schema_version" => 1,
+        "name" => "issue-85-four-site-casa-c-fortran",
+        "source_commit" => config.source_commit,
+        "stage" => stages,
+    )
+    path = joinpath(root, "configuration", "workflow.toml")
+    Harness.write_toml_atomic(path, workflow)
+    return path
+end
+
+function run_fortran_reference(config, fixture)
+    workflow = prepare_fortran_reference(config, fixture)
+    executable = Harness.ensure_fortran_build(
+        config.source_root,
+        config.fortran_reference_directory;
+        expected_commit = config.source_commit,
+    )
+    Harness.run_stage_workflow(
+        executable,
+        workflow,
+        config.fortran_reference_directory,
+    )
+    return joinpath(
+        config.fortran_reference_directory,
+        "stages",
+        "03-normal_spin",
+        "casa_final.csv",
+    )
+end
+
+function compare_plant_boundary(
+    state,
+    path;
+    atol = FORTRAN_BOUNDARY_ATOL,
+    rtol = FORTRAN_BOUNDARY_RTOL,
+)
+    columns, rows = SelectedCASA.native_casa().read_boundary_csv(path)
+    metrics = Dict{String, Any}()
+    for (reference_name, variable) in PLANT_BOUNDARY_VARIABLES
+        haskey(columns, reference_name) ||
+            error("Fortran boundary is missing $reference_name")
+        actual =
+            1000 .*
+            vec(Array(parent(getproperty(state.casa_plant, variable))))
+        expected = [
+            parse(Float64, row[columns[reference_name]]) for row in rows
+        ]
+        metrics[reference_name] = SelectedCASA.native_casa().error_metrics(
+            actual,
+            expected;
+            atol,
+            rtol,
+        )
+    end
+    return Dict(
+        "reference" => abspath(path),
+        "points" => length(rows),
+        "variable" => metrics,
+        "all_match" =>
+            all(metric["all_match"] for metric in values(metrics)),
+    )
+end
+
+function validated_fortran_boundary(config)
+    root = config.fortran_reference_directory
+    metadata_path = joinpath(root, "workflow_metadata.toml")
+    isfile(metadata_path) ||
+        error("fresh Fortran workflow metadata is missing: $metadata_path")
+    metadata = TOML.parsefile(metadata_path)
+    get(metadata, "status", nothing) == "complete" ||
+        error("fresh Fortran workflow is not complete")
+    get(metadata, "source_commit", nothing) == config.source_commit ||
+        error("fresh Fortran workflow source commit differs")
+    normal_root = joinpath(root, "stages", "03-normal_spin")
+    stage_metadata = TOML.parsefile(joinpath(normal_root, "stage_metadata.toml"))
+    get(stage_metadata, "status", nothing) == "complete" ||
+        error("fresh Fortran normal spin is not complete")
+    grid = SelectedCASA.native_casa().read_grid(
+        joinpath(root, "stages", "01-prespin", "grid.csv"),
+    )
+    getproperty.(grid, :cell_id) == getproperty.(config.sites, :cell_id) ||
+        error("fresh Fortran cells differ from the canonical issue-85 cells")
+    getproperty.(grid, :pft) == getproperty.(config.sites, :pft) ||
+        error("fresh Fortran PFTs differ from the canonical issue-85 sites")
+    boundary = joinpath(normal_root, "casa_final.csv")
+    isfile(boundary) || error("fresh Fortran normal-spin boundary is missing")
+    return (; boundary, metadata_path)
+end
+
+function validate_handoff_reference(
+    config,
+    checkpoint,
+    model,
+    workflow_manifest,
+)
+    reference = validated_fortran_boundary(config)
+    state, _ = ClimaLand.read_checkpoint(checkpoint; model)
+    comparison = compare_plant_boundary(state, reference.boundary)
+    comparison["all_match"] ||
+        error("four-site normal-spin checkpoint differs from fresh Fortran")
+    report = Dict(
+        "schema" => "climaland-casa-fortran-handoff-validation",
+        "schema_version" => 1,
+        "accepted" => true,
+        "source_commit" => config.source_commit,
+        "checkpoint" => abspath(checkpoint),
+        "checkpoint_sha256" => sha256sum(checkpoint),
+        "workflow_manifest" => abspath(workflow_manifest),
+        "workflow_manifest_sha256" => sha256sum(workflow_manifest),
+        "fortran_boundary" => abspath(reference.boundary),
+        "fortran_boundary_sha256" => sha256sum(reference.boundary),
+        "fortran_workflow_metadata" => abspath(reference.metadata_path),
+        "fortran_workflow_metadata_sha256" =>
+            sha256sum(reference.metadata_path),
+        "cell_ids" => getproperty.(config.sites, :cell_id),
+        "comparison" => comparison,
+    )
+    path = joinpath(
+        config.output_directory,
+        "independent_fortran_validation.toml",
+    )
+    mkpath(dirname(path))
+    open(path, "w") do io
+        TOML.print(io, report; sorted = true)
+    end
+    return path
 end
 
 function checkpoint_plant_model(selected_parameters)
@@ -409,7 +736,13 @@ function write_checkpoint_bundle_manifest(
     config,
     fixture_manifest_path,
     records,
+    validation_report_path,
 )
+    validation = TOML.parsefile(validation_report_path)
+    get(validation, "accepted", false) === true ||
+        throw(ArgumentError("independent Fortran validation is not accepted"))
+    get(validation, "source_commit", nothing) == config.source_commit ||
+        throw(ArgumentError("independent Fortran source commit differs"))
     expected = Set(getproperty.(config.sites, :site_id))
     Set(keys(records)) == expected || throw(
         ArgumentError(
@@ -433,6 +766,29 @@ function write_checkpoint_bundle_manifest(
                         "checkpoint provenance file is missing: $path",
                     ),
                 )
+        end
+        for (path_key, hash_key, path, label) in (
+            (
+                "checkpoint",
+                "checkpoint_sha256",
+                record.source_checkpoint,
+                "source checkpoint",
+            ),
+            (
+                "workflow_manifest",
+                "workflow_manifest_sha256",
+                record.workflow_manifest,
+                "normal-spin workflow manifest",
+            ),
+        )
+            get(validation, path_key, nothing) == abspath(path) ||
+                throw(
+                    ArgumentError(
+                        "independent Fortran validation $label path differs",
+                    ),
+                )
+            get(validation, hash_key, nothing) == sha256sum(path) ||
+                throw(ArgumentError("independent Fortran validation $label SHA-256 differs"))
         end
         return Dict(
             "id" => site.site_id,
@@ -466,6 +822,11 @@ function write_checkpoint_bundle_manifest(
         "fixture_manifest" => abspath(fixture_manifest_path),
         "fixture_manifest_sha256" => sha256sum(fixture_manifest_path),
         "source_commit" => config.source_commit,
+        "independent_fortran_validation" => Dict(
+            "path" => abspath(validation_report_path),
+            "sha256" => sha256sum(validation_report_path),
+            "accepted" => true,
+        ),
         "schedule" => [
             Dict(
                 "name" => String(name),
@@ -488,6 +849,9 @@ function run_checkpoint_production(
     config::CheckpointProductionConfig;
     fixture = prepare_checkpoint_fixture(config),
 )
+    fortran_boundary = run_fortran_reference(config, fixture)
+    isfile(fortran_boundary) ||
+        error("fresh Fortran normal-spin boundary was not produced")
     combined = collection(config, fixture)
     setup = SelectedCASA.load_setup(:carbon_only; collection = combined)
     workflow_root = joinpath(config.output_directory, "four_site_workflow")
@@ -502,6 +866,12 @@ function run_checkpoint_production(
         only(filter(stage -> stage.name == config.handoff_stage, result.stages))
     handoff.checkpoint_roundtrip_verified ||
         error("four-point normal-spin checkpoint did not round trip")
+    validation_report = validate_handoff_reference(
+        config,
+        handoff.checkpoint,
+        setup.normal.model,
+        handoff.manifest,
+    )
     records = save_split_checkpoints(
         config,
         fixture,
@@ -512,7 +882,12 @@ function run_checkpoint_production(
         name => merge(record, (; workflow_manifest = handoff.manifest)) for
         (name, record) in records
     )
-    return write_checkpoint_bundle_manifest(config, fixture.manifest, records)
+    return write_checkpoint_bundle_manifest(
+        config,
+        fixture.manifest,
+        records,
+        validation_report,
+    )
 end
 
 function usage_error(message)

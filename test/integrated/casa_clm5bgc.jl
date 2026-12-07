@@ -19,6 +19,12 @@ function coupled_checkpoint_path(output_dir)
     )
 end
 
+function test_coupled_budget_closure(p, ::Type{FT}) where {FT}
+    @test abs(p.casa_plant_carbon_budget_residual[]) <= FT(1e-18)
+    @test abs(p.clm5bgc_soil_carbon_budget_residual[]) <= FT(1e-18)
+    @test abs(p.coupled_carbon_budget_residual[]) <= FT(1e-18)
+end
+
 @testset "CASA-CLM5BGC fixed constructor contract" begin
     FT = Float64
     model = coupled_model(FT)
@@ -27,6 +33,8 @@ end
     @test PlantCASA.transition_interval(model.temporal_mode) == FIXED_STEP
     @test model.casa_plant.domain ==
           ClimaLand.Domains.obtain_surface_domain(model.clm5bgc_soil.domain)
+    @test model.clm5bgc_soil.geometry.thickness ==
+          FT[0.1, 0.2, 0.3]
     @test model.clm5bgc_soil.drivers.transported_carbon_input ===
           model.litter_adapter
     @test model.clm5bgc_soil.drivers.direct_carbon_input ===
@@ -143,14 +151,7 @@ end
 
     initial = copy(Y)
     uninterrupted, uninterrupted_p = step_coupled(model, initial, zero(FT), 4)
-    @test all(
-        isfinite,
-        (
-            uninterrupted_p.casa_plant_carbon_budget_residual[],
-            uninterrupted_p.clm5bgc_soil_carbon_budget_residual[],
-            uninterrupted_p.coupled_carbon_budget_residual[],
-        ),
-    )
+    test_coupled_budget_closure(uninterrupted_p, FT)
     for component in ClimaLand.land_components(model)
         for variable in ClimaLand.prognostic_vars(getproperty(model, component))
             @test all(
@@ -171,8 +172,9 @@ end
 
     checkpoint_steps = 2
     checkpoint_time = checkpoint_steps * FIXED_STEP
-    checkpoint_state, _ =
+    checkpoint_state, checkpoint_p =
         step_coupled(model, initial, zero(FT), checkpoint_steps)
+    test_coupled_budget_closure(checkpoint_p, FT)
     mktempdir() do output_dir
         ClimaLand.save_checkpoint(
             checkpoint_state,
@@ -185,8 +187,9 @@ end
             model,
         )
         @test restored_time == checkpoint_time
-        restarted, _ =
+        restarted, restarted_p =
             step_coupled(model, restored, restored_time, 4 - checkpoint_steps)
+        test_coupled_budget_closure(restarted_p, FT)
         for component in ClimaLand.land_components(model)
             component_model = getproperty(model, component)
             for variable in ClimaLand.prognostic_vars(component_model)

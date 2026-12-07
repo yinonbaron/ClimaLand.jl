@@ -71,10 +71,10 @@ class AnnualInputValidatorTest(unittest.TestCase):
                 np.arange(1, validator.RECORDS + 1) * validator.INTERVAL
             )
             dataset.createVariable(
-                "transported_carbon_input", "f8", ("layer", "pool", "time")
+                "transported_carbon_input", "f8", ("time", "pool", "layer")
             )[:] = 1e-10
             dataset.createVariable(
-                "direct_carbon_input", "f8", ("layer", "pool", "time")
+                "direct_carbon_input", "f8", ("time", "pool", "layer")
             )[:] = 0
         return path
 
@@ -216,8 +216,27 @@ class AnnualInputValidatorTest(unittest.TestCase):
     def _write_annual_bundle(self):
         forcing_path = os.path.join(self.bundle, "forcing_provenance.json")
         reference_path = os.path.join(self.bundle, "reference_run.json")
+        self.reference_path = reference_path
         self._write_json(forcing_path, {"source": "pinned annual forcing"})
-        self._write_json(reference_path, {"source": "CASA-forced CESM case"})
+        self._write_json(
+            reference_path,
+            {
+                "source": "CASA-forced CESM case",
+                "execution_lineage": {
+                    "schema": "climaland-casa-forced-cesm-run-lineage-v1",
+                    "case": "synthetic",
+                    "attempts": [
+                        {"job_id": "first", "outcome": "failed", "source_mod_sha256": "1" * 64, "forcing_sha256": "2" * 64},
+                        {"job_id": "continuation", "outcome": "success", "source_mod_sha256": "3" * 64, "forcing_sha256": "4" * 64},
+                    ],
+                    "history_segments": [
+                        {"job_id": "first", "first_record": 1, "last_record": validator.RECORDS // 2},
+                        {"job_id": "continuation", "first_record": validator.RECORDS // 2 + 1, "last_record": validator.RECORDS},
+                    ],
+                    "endpoint_restart_sha256": "5" * 64,
+                },
+            },
+        )
         history_files = []
         for site_index, site in enumerate(validator.SITES):
             path = self._write_history(site, site_index)
@@ -259,6 +278,15 @@ class AnnualInputValidatorTest(unittest.TestCase):
         self._write_json(path, manifest)
         return manifest
 
+    def test_history_contract_requires_native_atmospheric_forcing(self):
+        column_fields = ("RAIN", "SNOW", "TBOT", "QBOT", "FLDS", "PBOT")
+        for name in column_fields:
+            self.assertEqual(validator.HISTORY_VARIABLES[name], ("time", "column"))
+        for name in ("WIND", "FSDS"):
+            self.assertEqual(
+                validator.HISTORY_VARIABLES[name], ("time", "lat", "lon")
+            )
+
     def test_distinct_casa_and_clm_checkpoints_are_accepted(self):
         casa_provenance = validator.validate_tapes(self.litter_manifest)
         checkpoint = casa_provenance["site"][validator.SITES[0]][
@@ -296,6 +324,25 @@ class AnnualInputValidatorTest(unittest.TestCase):
                 self.gate_report,
                 self.clm_restart_sha,
                 collapsed_provenance,
+                self.litter_manifest,
+            )
+
+    def test_incomplete_run_lineage_is_rejected_after_rehash(self):
+        reference = validator.load_json(self.reference_path)
+        reference["execution_lineage"]["history_segments"][-1]["last_record"] -= 1
+        self._write_json(self.reference_path, reference)
+        annual = copy.deepcopy(self.annual_manifest)
+        annual["reference_run_provenance"]["sha256"] = validator.sha256(
+            self.reference_path
+        )
+        self._write_json(os.path.join(self.bundle, "annual_manifest.json"), annual)
+        casa = validator.validate_tapes(self.litter_manifest)
+        with self.assertRaisesRegex(ValueError, "lineage.*cover"):
+            validator.validate_annual_manifest(
+                self.bundle,
+                self.gate_report,
+                self.clm_restart_sha,
+                casa,
                 self.litter_manifest,
             )
 

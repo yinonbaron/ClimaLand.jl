@@ -118,6 +118,51 @@ end
 end
 
 
+invoke_dynamic_driver(setup, value) = setup.driver(value)
+
+@testset "ten-day runner invokes dynamically loaded providers" begin
+    mktempdir() do directory
+        provider = joinpath(directory, "provider.jl")
+        write(
+            provider,
+            """
+            function ten_day_hybrid_site_setup(site, reference)
+                calls = Int[]
+                return (;
+                    site,
+                    reference,
+                    driver = value -> push!(calls, value),
+                    initialize_state! = state -> push!(calls, state),
+                    set_record! = record -> push!(calls, record),
+                    close! = () -> push!(calls, -1),
+                    calls,
+                )
+            end
+            """,
+        )
+        provider_setup = CASACLM5BGCTenDayRunner.load_provider(provider)
+        setup = provider_setup(:wet_tropical, :fixture)
+        @test setup.site == :wet_tropical
+        @test setup.reference == :fixture
+        CASACLM5BGCTenDayRunner.invoke_provider_callback(
+            invoke_dynamic_driver,
+            setup,
+            6,
+        )
+        @test occursin(
+            "invoke_provider_callback(run_site, setup, fixture, restart_sha)",
+            read(joinpath(@__DIR__, "run_ten_day_hybrid.jl"), String),
+        )
+        CASACLM5BGCTenDayRunner.invoke_provider_callback(
+            setup.initialize_state!,
+            7,
+        )
+        CASACLM5BGCTenDayRunner.invoke_provider_callback(setup.set_record!, 8)
+        CASACLM5BGCTenDayRunner.close_provider_setup!(setup)
+        @test setup.calls == [6, 7, 8, -1]
+    end
+end
+
 function recorded_fixture(setup)
     runner = CASACLM5BGCTenDayRunner
     model = setup.model

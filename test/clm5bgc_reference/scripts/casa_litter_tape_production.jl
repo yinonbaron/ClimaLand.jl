@@ -230,11 +230,24 @@ function validate_grid_coverage(site::SiteAssets)
     return nothing
 end
 
-function forcing_site_value(variable, site::SiteAssets)
+function forcing_site_value(variable, site::SiteAssets; cell_index = nothing)
     dimensions = String.(NCDatasets.dimnames(variable))
+    if Tuple(dimensions) == ("cell",)
+        isnothing(cell_index) && throw(
+            ArgumentError(
+                "packed forcing requires a verified cell index for $(site.site_id)",
+            ),
+        )
+        cell_index in axes(variable, 1) || throw(
+            ArgumentError(
+                "forcing cell dimension does not cover $(site.site_id)",
+            ),
+        )
+        return variable[cell_index]
+    end
     Set(dimensions) == Set(("lon", "lat")) || throw(
         ArgumentError(
-            "forcing cell variable must have lon and lat dimensions; found $(Tuple(dimensions))",
+            "forcing cell variable must have lon and lat dimensions or one packed cell dimension; found $(Tuple(dimensions))",
         ),
     )
     indices = map(dimensions) do dimension
@@ -259,22 +272,37 @@ function validate_meteorology_coverage(site::SiteAssets, asset::AssetFile)
                 ),
             )
         end
-        forcing_site_value(dataset["cellid"].var, site) == site.cell_id ||
-            throw(
+        cellid = dataset["cellid"].var
+        cell_dimensions = String.(NCDatasets.dimnames(cellid))
+        cell_index = if Tuple(cell_dimensions) == ("cell",)
+            matches = findall(==(site.cell_id), Int.(cellid[:]))
+            length(matches) == 1 || throw(
                 ArgumentError(
-                    "meteorology forcing cell identity does not match $(site.site_id)",
+                    "packed meteorology does not contain exactly one cell $(site.cell_id) for $(site.site_id)",
                 ),
             )
-        iszero(forcing_site_value(dataset["cellMissing"].var, site)) || throw(
+            only(matches)
+        else
+            nothing
+        end
+        forcing_site_value(cellid, site; cell_index) == site.cell_id || throw(
+            ArgumentError(
+                "meteorology forcing cell identity does not match $(site.site_id)",
+            ),
+        )
+        iszero(
+            forcing_site_value(dataset["cellMissing"].var, site; cell_index),
+        ) || throw(
             ArgumentError(
                 "meteorology forcing marks $(site.site_id) as missing",
             ),
         )
-        forcing_site_value(dataset["landfrac"].var, site) > 0 || throw(
-            ArgumentError(
-                "meteorology forcing excludes $(site.site_id) from land",
-            ),
-        )
+        forcing_site_value(dataset["landfrac"].var, site; cell_index) > 0 ||
+            throw(
+                ArgumentError(
+                    "meteorology forcing excludes $(site.site_id) from land",
+                ),
+            )
     end
     return nothing
 end
@@ -305,7 +333,7 @@ function held_daily_forcing!(update_daily!)
         1 <= day <= 365 ||
             throw(ArgumentError("forcing time lies outside the no-leap year"))
         if day != last_day[]
-            update_daily!(day)
+            Base.invokelatest(update_daily!, day)
             last_day[] = day
         end
         return nothing
@@ -321,7 +349,7 @@ function load_provider(config::ProductionConfig)
 end
 
 function provider_site(provider, site)
-    setup = provider.build_site(site)
+    setup = Base.invokelatest(provider.build_site, site)
     for property in (:model, :adapter, :layer_geometry, :update_daily_forcing!)
         hasproperty(setup, property) || throw(
             ArgumentError(
@@ -414,7 +442,7 @@ function generate_production_bundle(
                 ),
             )
         finally
-            hasproperty(setup, :close!) && setup.close!()
+            hasproperty(setup, :close!) && Base.invokelatest(setup.close!)
         end
         push!(
             entries,
@@ -473,7 +501,9 @@ function main(arguments = ARGS)
         validate_production_assets(config)
         println("validated exact four-site CASA assets from $(config.source)")
     else
-        manifest = generate_production_bundle(config)
+        provider = load_provider(config)
+        manifest =
+            Base.invokelatest(generate_production_bundle, config; provider)
         println(manifest)
     end
     return 0

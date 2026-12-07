@@ -73,6 +73,51 @@ function native_state_values(model, Y)
     return values
 end
 
+function advance_native_coupled(model, initial, stop_time, dt)
+    FT = eltype(initial)
+    Y, p, _ = ClimaLand.initialize(model)
+    Y .= initial
+    ClimaLand.make_set_initial_cache(model)(p, Y, zero(FT))
+    jacobian = ClimaLand.initialize_jacobian(Y)
+    problem = CTS.ODEProblem(
+        CTS.ClimaODEFunction(
+            T_exp! = ClimaLand.make_exp_tendency(model),
+            T_imp! = CTS.ODEFunction(
+                ClimaLand.make_compute_imp_tendency(model);
+                jac_prototype = jacobian,
+                Wfact = ClimaLand.make_compute_jacobian(model),
+            ),
+            dss! = ClimaLand.dss!,
+            cache_imp! = (state, cache, time) ->
+                ClimaLand.make_update_implicit_cache(model)(
+                    cache,
+                    state,
+                    time,
+                ),
+        ),
+        Y,
+        (zero(FT), FT(stop_time)),
+        p,
+    )
+    algorithm = CTS.IMEXAlgorithm(
+        CTS.ARS111(),
+        CTS.NewtonsMethod(
+            max_iters = 1,
+            update_j = CTS.UpdateEvery(CTS.NewNewtonIteration),
+        ),
+    )
+    integrator = CTS.init(
+        problem,
+        algorithm;
+        dt = FT(dt),
+        save_everystep = false,
+    )
+    for _ in 1:round(Int, stop_time / dt)
+        CTS.step!(integrator)
+    end
+    return (; state = copy(integrator.u), cache = integrator.p, integrator.t)
+end
+
 @testset "Native EnergyHydrology CASA-CLM5BGC drivers" begin
     for FT in (Float32, Float64)
         thicknesses = FT[0.04, 0.11, 0.23, 0.37]
@@ -82,6 +127,16 @@ end
             8eps(FT)
         @test ClimaLand.land_components(model) ==
               (:soil, :casa_plant, :clm5bgc_soil, :clm5bgc_active_layer)
+
+        additional_thicknesses = FT[0.02, 0.03, 0.05, 0.08, 0.13, 0.21]
+        additional_model = native_coupled_model(
+            FT;
+            layer_thicknesses = additional_thicknesses,
+        )
+        @test additional_model.soil.domain ==
+              additional_model.clm5bgc_soil.domain
+        @test additional_model.clm5bgc_soil.geometry.thickness ≈
+              additional_thicknesses rtol = 8eps(FT)
 
         Y, p, _ = ClimaLand.initialize(model)
         expected_temperature = initialize_native_coupled_state!(Y, model, FT)
@@ -184,6 +239,13 @@ end
     @test abs(p.casa_plant_carbon_budget_residual[]) <= FT(1e-18)
     @test abs(p.clm5bgc_soil_carbon_budget_residual[]) <= FT(1e-18)
     @test abs(p.coupled_carbon_budget_residual[]) <= FT(1e-18)
+
+    result = advance_native_coupled(model, Y, FT(120), FT(60))
+    @test result.t == FT(120)
+    @test all(isfinite, native_state_values(model, result.state))
+    @test abs(result.cache.casa_plant_carbon_budget_residual[]) <= FT(1e-18)
+    @test abs(result.cache.clm5bgc_soil_carbon_budget_residual[]) <= FT(1e-18)
+    @test abs(result.cache.coupled_carbon_budget_residual[]) <= FT(1e-18)
 
     provenance = casa_clm5bgc_native_provenance(model)
     @test provenance.temporal_mode == "continuous_rate"

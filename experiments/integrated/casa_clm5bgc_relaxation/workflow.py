@@ -83,7 +83,88 @@ DIAGNOSTIC_SCHEMA = "climaland-casa-clm5bgc-native-diagnostics-v1"
 DRIFT_SCHEMA = "climaland-casa-clm5bgc-annual-drift-v1"
 REPORT_SCHEMA = "climaland-casa-clm5bgc-relaxation-report-v1"
 ANNUAL_SCHEMA = "climaland-casa-clm5bgc-hybrid-annual-v1"
+FORCING_SCHEMA = "climaland-casa-clm5bgc-native-forcing-cycle-v1"
+VERSIONED_FORCING_SCHEMA = "climaland-casa-clm5bgc-native-forcing-cycle-v2"
+VERSIONED_RESTART_SCHEMA = "climaland-casa-clm5bgc-native-restart-bundle-v2"
 PROVENANCE_SCHEMA = "climaland-casa-clm5bgc-native-runner-provenance-v2"
+INITIALIZATION_RECEIPT_SCHEMA = (
+    "climaland-casa-clm5bgc-native-initialization-receipt-v1"
+)
+INITIALIZATION_SITE_SCHEMA = "climaland-casa-clm5bgc-native-initialization-site-v1"
+INITIALIZATION_POLICY = "exact-clm-phase-mass-native-parameter-relaxation-v1"
+HYDROLOGY_INVARIANT_SCHEMA = (
+    "climaland-casa-clm5bgc-per-step-hydrology-invariants-v1"
+)
+LOCAL_PHASE_CHANGE_SCHEMA = "climaland-casa-clm5bgc-local-phase-change-v1"
+PRECIPITATION_SIGN_POLICY = {
+    "schema": "climaland-casa-clm5bgc-precipitation-sign-v1",
+    "conversion_location": "stage_native_forcing.write_site",
+    "conversion_count": 1,
+    "source_variables": ["RAIN", "SNOW"],
+    "source_units": "mm s-1",
+    "source_sign_convention": "nonnegative_downward",
+    "native_variables": [
+        "liquid_precipitation_m_s",
+        "snow_precipitation_m_s",
+    ],
+    "native_units": "m s-1",
+    "native_sign_convention": "negative_downward_into_soil",
+    "formula": "native=-source*1e-3",
+    "zero_normalization": "positive_zero",
+}
+PRECIPITATION_SIGN_SCOPE = {
+    "experiment": "bounded_precipitation_sign_replay_and_matrix",
+    "site": "temperate_freezethaw",
+    "day_count": 34,
+    "integration_timestep_seconds": [900.0, 450.0, 225.0],
+    "serialized": True,
+    "production_timestep_selected": False,
+    "annual_run_enabled": False,
+    "multisite_run_enabled": False,
+    "production_run_enabled": False,
+}
+PRECIPITATION_CACHE_PATHS = {
+    "temperate_freezethaw": ["p.drivers.P_snow"],
+    "semiarid_drydown": [],
+    "wet_tropical": [
+        "p.drivers.P_liq",
+        "p.soil.infiltration",
+        "p.soil.top_bc.heat",
+        "p.soil.top_bc.water",
+    ],
+    "boreal_permafrost": ["p.drivers.P_snow"],
+}
+PRECIPITATION_CACHE_POLICY = {
+    "schema": "climaland-casa-clm5bgc-cache-boundary-formula-policy-v1",
+    "acceptance": "observed changed leaf paths require exact per-site formula certification",
+    "formula": {
+        "native_precipitation": "source_zero ? +0.0 : -source",
+        "surface_runoff": "R_s = abs(P_liq - infiltration)",
+        "top_boundary_water": "water = infiltration + vapor_flux_liq",
+        "top_boundary_heat": "heat = R_n + lhf + shf + infiltration * liquid_internal_energy",
+    },
+    "expected_changed_leaf_paths": PRECIPITATION_CACHE_PATHS,
+}
+HYDROLOGY_ROUNDOFF_ALLOWANCE = 64 * math.ulp(1.0)
+HYDROLOGY_INVARIANT_POLICY = {
+    "checked_states": "initial state and every completed integration step",
+    "finite_fields": [
+        "soil.ρe_int",
+        "soil.ϑ_l",
+        "soil.θ_i",
+        "reconstructed_soil_temperature",
+    ],
+    "negative_roundoff_allowance_fraction": HYDROLOGY_ROUNDOFF_ALLOWANCE,
+    "temperature_acceptance": (
+        "finite successful reconstruction; extrema recorded without a policy range"
+    ),
+}
+INITIALIZATION_MAPPINGS = {
+    "liquid_mapping": "H2OSOI_LIQ / (liquid density * layer thickness) -> soil.ϑ_l",
+    "ice_mapping": "H2OSOI_ICE / (ice density * layer thickness) -> soil.θ_i",
+    "energy_mapping": "source temperature with runtime physical liquid phase partition",
+    "pressure_mapping": "not preserved; pressure relaxes under pinned native soil parameters",
+}
 SHA_PATTERN = "0123456789abcdef"
 HDF5_SIGNATURE = b"\x89HDF\r\n\x1a\n"
 SCIENTIFIC_SOURCE_EXTENSIONS = {
@@ -127,6 +208,39 @@ SCIENTIFIC_POLICY = {
     "anoxia_policy": "forcing_cycle_prescribed_anoxia",
     "root_exudation_policy": "exact_zero",
     "forcing_repetition_policy": "identical_checksummed_365_day_cycle",
+}
+LOCAL_PHASE_CHANGE_POLICY = {
+    "enabled": True,
+    "method": "local_conservative_backward_euler",
+    "splitting": "first_order_lie_after_accepted_nonphase_ars111_step",
+    "execution": "cpu_only_scalar_bound_constrained_bisection",
+    "phase_source": "ClimaLand.Soil.phase_change_source",
+    "water_policy": "fixed_water_equivalent_storage",
+    "energy_policy": "fixed_internal_energy",
+    "root_solver": "deterministic_bisection_for_interior_roots",
+    "tolerance_policy": "16eps_scale_aware_transfer_and_residual",
+    "iteration_limit_policy": "twice_floating_point_precision_bits",
+    "representability_policy": (
+        "adjacent_finite_opposite_sign_bracket_minimum_residual_endpoint"
+    ),
+    "bound_constraint_policy": "finite_endpoint_variational_inequality",
+    "complementarity_policy": (
+        "exact_bound_equality_and_oriented_nonnegative_multiplier"
+    ),
+    "depth_weighted_variational_inequality_diagnostics": {
+        "scope": "accepted_variational_inequality_events_only",
+        "layer_orientation": "bottom_up",
+        "mass_scale": "rho_l_kg_m3_times_layer_thickness_m",
+        "phase_transfer_quantity": "phase_transfer_liquid_fraction_q",
+        "complementarity_reaction_quantity": (
+            "discrete_residual_F_equals_q_minus_dt_times_phase_source"
+        ),
+        "sign_convention": "positive_q_and_F_are_freezing",
+        "units": "kg_liquid_water_equivalent_m-2",
+        "commit_order": (
+            "after_result_certificate_water_and_energy_validation"
+        ),
+    },
 }
 CLAIMS = {
     "parity": (
@@ -375,6 +489,10 @@ def validate_annual_evidence(path, expected_sha):
         raise ValueError("annual hybrid site evidence is incomplete")
     if not all(site.get("accepted") is True for site in sites):
         raise ValueError("one or more annual hybrid sites did not pass")
+    require_sha(
+        report.get("accepted_restart_sha256"),
+        "annual evidence accepted_restart_sha256",
+    )
     base = os.path.dirname(path)
     pinned = (
         ("annual_manifest", "annual_manifest_sha256"),
@@ -392,18 +510,412 @@ def validate_annual_evidence(path, expected_sha):
     return report
 
 
-def validate_restart_bundle(path, expected_sha=None, expected_time=None):
+def validate_forcing_evidence(
+    path,
+    annual_report,
+    expected_schema=FORCING_SCHEMA,
+    expected_precipitation_receipt=None,
+    expected_site_provider=None,
+):
+    manifest = load_json(path)
+    expected = {
+        "schema": expected_schema,
+        "calendar": "365_day",
+        "day_count": 365,
+        "interval_seconds": 1800,
+        "record_count": 365 * 48,
+        "site_order": list(SITES),
+    }
+    for name, value in expected.items():
+        if manifest.get(name) != value:
+            raise ValueError(f"native forcing manifest has invalid {name}")
+    base = os.path.dirname(os.path.abspath(path))
+    for manifest_key, report_key, label in (
+        ("source_annual_manifest", "annual_manifest_sha256", "annual manifest"),
+        ("casa_litter_manifest", "litter_manifest_sha256", "CASA litter manifest"),
+    ):
+        record = manifest.get(manifest_key)
+        checked_artifact(base, record, f"native forcing {label}")
+        if record["sha256"] != annual_report.get(report_key):
+            raise ValueError(f"native forcing {label} differs from issue #89 evidence")
+    restart = manifest.get("source_clm_restart")
+    checked_artifact(base, restart, "native forcing CLM restart")
+    if restart["sha256"] != annual_report.get("accepted_restart_sha256"):
+        raise ValueError("native forcing CLM restart differs from issue #89 evidence")
+    if expected_schema == VERSIONED_FORCING_SCHEMA:
+        if manifest.get("precipitation_sign_conversion") != expected_precipitation_receipt:
+            raise ValueError("native forcing precipitation-sign receipt changed")
+        if manifest.get("site_provider") != expected_site_provider:
+            raise ValueError("native forcing site-provider receipt changed")
+        checked_artifact(base, manifest["site_provider"], "native forcing site provider")
+        sites = manifest.get("site_forcing", ())
+        if [record.get("site") for record in sites] != list(SITES):
+            raise ValueError("native forcing site artifacts are incomplete")
+        for record in sites:
+            checked_artifact(base, record, f"{record.get('site')} forcing")
+    return manifest
+
+
+def validate_initialization_receipt(bundle, expected_forcing_sha=None):
+    receipt = bundle.get("initialization_receipt")
+    if not isinstance(receipt, dict):
+        raise ValueError("restart bundle omits initialization receipt")
+    if receipt.get("schema") != INITIALIZATION_RECEIPT_SCHEMA:
+        raise ValueError("unexpected initialization receipt schema")
+    if receipt.get("policy") != INITIALIZATION_POLICY:
+        raise ValueError("native initialization policy changed")
+    for name, value in INITIALIZATION_MAPPINGS.items():
+        if receipt.get(name) != value:
+            raise ValueError(f"native initialization {name.replace('_', ' ')} changed")
+    require_sha(
+        receipt.get("forcing_manifest_sha256"),
+        "initialization receipt forcing manifest",
+    )
+    if (
+        expected_forcing_sha is not None
+        and receipt["forcing_manifest_sha256"] != expected_forcing_sha
+    ):
+        raise ValueError("initialization receipt forcing manifest changed")
+    sites = receipt.get("site", [])
+    if [record.get("site") for record in sites] != list(SITES):
+        raise ValueError("initialization receipt site coverage changed")
+    numeric = (
+        "source_liquid_water_kg_m2",
+        "native_augmented_liquid_water_kg_m2",
+        "source_ice_water_kg_m2",
+        "native_ice_water_kg_m2",
+        "source_temperature_max_abs_error_K",
+        "native_internal_energy_J_m2",
+    )
+    for record in sites:
+        if record.get("schema") != INITIALIZATION_SITE_SCHEMA:
+            raise ValueError("unexpected initialization site receipt schema")
+        if record.get("policy") != INITIALIZATION_POLICY:
+            raise ValueError("initialization site policy changed")
+        if any(
+            not isinstance(record.get(name), (int, float))
+            or not math.isfinite(record[name])
+            for name in numeric
+        ):
+            raise ValueError("initialization site receipt contains nonfinite values")
+        for source, native, label in (
+            (
+                "source_liquid_water_kg_m2",
+                "native_augmented_liquid_water_kg_m2",
+                "liquid-water",
+            ),
+            ("source_ice_water_kg_m2", "native_ice_water_kg_m2", "ice-water"),
+        ):
+            tolerance = 256 * math.ulp(1.0) * max(abs(record[source]), 1)
+            if abs(record[native] - record[source]) > tolerance:
+                raise ValueError(f"initialization receipt {label} mass changed")
+        temperature_tolerance = 256 * math.ulp(1.0) * 400
+        if record["source_temperature_max_abs_error_K"] > temperature_tolerance:
+            raise ValueError("initialization receipt source temperature changed")
+    return receipt
+
+
+def validate_time_stepping(config, forcing_interval_seconds=1800):
+    policy = config.get("time_stepping")
+    if not isinstance(policy, dict):
+        raise ValueError("relaxation configuration omits time stepping")
+    if policy.get("forcing_interval_seconds") != forcing_interval_seconds:
+        raise ValueError("configured forcing interval differs from forcing evidence")
+    if policy.get("imex_algorithm") != "ARS111":
+        raise ValueError("native IMEX algorithm changed")
+    if policy.get("newton_max_iterations") != 3:
+        raise ValueError("native Newton iteration policy changed")
+    if policy.get("jacobian_update_policy") != "every_newton_iteration":
+        raise ValueError("native Jacobian update policy changed")
+    timestep = policy.get("integration_timestep_seconds")
+    if (
+        isinstance(timestep, bool)
+        or not isinstance(timestep, (int, float))
+        or not math.isfinite(timestep)
+        or timestep <= 0
+        or not (YEAR_SECONDS / timestep).is_integer()
+        or not (forcing_interval_seconds / timestep).is_integer()
+    ):
+        raise ValueError(
+            "integration timestep must divide the forcing interval and no-leap year exactly"
+        )
+    return float(timestep)
+
+
+def validate_hydrology_invariants(record, site, config):
+    if not isinstance(record, dict) or record.get("schema") != HYDROLOGY_INVARIANT_SCHEMA:
+        raise ValueError(f"{site}: per-step hydrology invariant evidence changed")
+    if record.get("policy") != HYDROLOGY_INVARIANT_POLICY:
+        raise ValueError(f"{site}: per-step hydrology invariant policy changed")
+    timestep = validate_time_stepping(config)
+    if record.get("forcing_interval_seconds") != config["time_stepping"][
+        "forcing_interval_seconds"
+    ]:
+        raise ValueError(f"{site}: hydrology invariant forcing interval changed")
+    if float(record.get("integration_timestep_seconds", math.nan)) != timestep:
+        raise ValueError(f"{site}: hydrology invariant integration timestep changed")
+    expected_count = int(YEAR_SECONDS / timestep) + 1
+    if (
+        record.get("checked_state_count") != expected_count
+        or record.get("expected_state_count") != expected_count
+    ):
+        raise ValueError(f"{site}: per-step hydrology invariant coverage is incomplete")
+    if record.get("all_finite") is not True or record.get("accepted") is not True:
+        raise ValueError(f"{site}: per-step hydrology invariants did not pass")
+    names = (
+        "minimum_reconstructed_temperature_K",
+        "maximum_reconstructed_temperature_K",
+        "minimum_augmented_liquid_fraction",
+        "minimum_ice_fraction",
+    )
+    if any(
+        not isinstance(record.get(name), (int, float))
+        or not math.isfinite(record[name])
+        for name in names
+    ):
+        raise ValueError(f"{site}: hydrology invariant extrema contain nonfinite values")
+    if record["minimum_reconstructed_temperature_K"] > record[
+        "maximum_reconstructed_temperature_K"
+    ]:
+        raise ValueError(f"{site}: reconstructed temperature extrema are reversed")
+    if record["minimum_augmented_liquid_fraction"] < -HYDROLOGY_ROUNDOFF_ALLOWANCE:
+        raise ValueError(f"{site}: augmented liquid fraction is negative beyond roundoff")
+    if record["minimum_ice_fraction"] < -HYDROLOGY_ROUNDOFF_ALLOWANCE:
+        raise ValueError(f"{site}: ice fraction is negative beyond roundoff")
+    return record
+
+
+def validate_local_phase_change(record, site, config, layer_count):
+    if not isinstance(record, dict) or record.get("schema") != LOCAL_PHASE_CHANGE_SCHEMA:
+        raise ValueError(f"{site}: local phase-change evidence changed")
+    if record.get("policy") != LOCAL_PHASE_CHANGE_POLICY:
+        raise ValueError(f"{site}: local phase-change policy changed")
+    timestep = validate_time_stepping(config)
+    expected_steps = int(YEAR_SECONDS / timestep)
+    expected_solves = expected_steps * layer_count
+    if float(record.get("configured_timestep_seconds", math.nan)) != timestep:
+        raise ValueError(f"{site}: local phase-change configured timestep changed")
+    if float(record.get("last_callback_timestep_seconds", math.nan)) != timestep:
+        raise ValueError(f"{site}: local phase-change callback timestep changed")
+    if record.get("expected_layer_count") != layer_count:
+        raise ValueError(f"{site}: local phase-change layer count changed")
+    if record.get("removed_explicit_phase_change_source_count") != 1:
+        raise ValueError(f"{site}: explicit PhaseChange source removal changed")
+    if record.get("completed_step_count") != expected_steps:
+        raise ValueError(f"{site}: local phase-change step coverage is incomplete")
+    if record.get("layer_solve_count") != expected_solves:
+        raise ValueError(f"{site}: local phase-change layer coverage is incomplete")
+    for name in (
+        "phase_active_count",
+        "bound_active_count",
+        "representability_limited_count",
+        "representability_certificate_checked_count",
+        "representability_certificate_invalid_count",
+    ):
+        value = record.get(name)
+        if (
+            not isinstance(value, int)
+            or isinstance(value, bool)
+            or not 0 <= value <= expected_solves
+        ):
+            raise ValueError(f"{site}: invalid local phase-change {name}")
+    representability_count = record["representability_limited_count"]
+    if (
+        record["representability_certificate_checked_count"]
+        != representability_count
+        or record["representability_certificate_invalid_count"] != 0
+    ):
+        raise ValueError(f"{site}: local phase representability certificate is invalid")
+    exceeded_count = record.get("residual_tolerance_exceeded_count")
+    certified_exceeded_count = record.get(
+        "certified_representability_residual_tolerance_exceeded_count"
+    )
+    uncertified_exceeded_count = record.get(
+        "uncertified_residual_tolerance_exceeded_count"
+    )
+    if (
+        not isinstance(exceeded_count, int)
+        or isinstance(exceeded_count, bool)
+        or not 0 <= exceeded_count <= expected_solves
+        or not isinstance(certified_exceeded_count, int)
+        or isinstance(certified_exceeded_count, bool)
+        or certified_exceeded_count != exceeded_count
+        or certified_exceeded_count > representability_count
+        or uncertified_exceeded_count != 0
+    ):
+        raise ValueError(f"{site}: local phase uncertified residual tolerance exceedance")
+    if (
+        record.get("conservation_tolerance_policy")
+        != "16eps_scale_aware_water_and_bitwise_internal_energy"
+    ):
+        raise ValueError(f"{site}: local phase conservation policy changed")
+    if (
+        record.get("residual_acceptance_policy")
+        != "residual_tolerance_or_adjacent_sign_change_representability_certificate"
+    ):
+        raise ValueError(f"{site}: local phase residual policy changed")
+    maximum_iterations = record.get("maximum_iterations")
+    if (
+        not isinstance(maximum_iterations, int)
+        or isinstance(maximum_iterations, bool)
+        or not 0 <= maximum_iterations <= 2 * 53
+    ):
+        raise ValueError(f"{site}: invalid local phase-change iteration count")
+    for name in (
+        "maximum_absolute_residual",
+        "maximum_residual_tolerance",
+        "maximum_residual_to_tolerance_ratio",
+        "maximum_representability_residual_to_tolerance_ratio",
+        "maximum_absolute_phase_transfer_liquid_fraction",
+        "maximum_absolute_water_equivalent_error",
+        "maximum_water_equivalent_tolerance",
+        "maximum_water_equivalent_error_to_tolerance_ratio",
+        "maximum_absolute_internal_energy_error_J_m3",
+        "internal_energy_tolerance_J_m3",
+    ):
+        value = record.get(name)
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < 0
+        ):
+            raise ValueError(f"{site}: invalid local phase-change {name}")
+    residual_ratio = record["maximum_residual_to_tolerance_ratio"]
+    representability_ratio = record[
+        "maximum_representability_residual_to_tolerance_ratio"
+    ]
+    if record["maximum_residual_tolerance"] <= 0:
+        raise ValueError(f"{site}: local phase residual tolerance is invalid")
+    if residual_ratio > 1 and (
+        representability_count == 0 or residual_ratio != representability_ratio
+    ):
+        raise ValueError(
+            f"{site}: local phase residual lacks a representability certificate"
+        )
+    if representability_count == 0 and representability_ratio != 0:
+        raise ValueError(f"{site}: local phase representability certificate is invalid")
+    certificate = record.get("maximum_representability_certificate")
+    if representability_count == 0:
+        if certificate is not None:
+            raise ValueError(f"{site}: local phase representability certificate is unexpected")
+    else:
+        if not isinstance(certificate, dict):
+            raise ValueError(f"{site}: local phase representability certificate is missing")
+        step = certificate.get("completed_step")
+        layer = certificate.get("bottom_up_layer")
+        if (
+            not isinstance(step, int)
+            or isinstance(step, bool)
+            or not 1 <= step <= expected_steps
+            or not isinstance(layer, int)
+            or isinstance(layer, bool)
+            or not 1 <= layer <= layer_count
+            or certificate.get("convergence_reason") != "representability_limited"
+        ):
+            raise ValueError(f"{site}: local phase representability certificate index changed")
+        certificate_values = {}
+        for name in (
+            "final_bracket_lower",
+            "final_bracket_upper",
+            "final_bracket_width",
+            "final_lower_residual",
+            "final_upper_residual",
+            "phase_transfer_liquid_fraction",
+            "residual",
+            "residual_tolerance",
+            "residual_to_tolerance_ratio",
+        ):
+            value = certificate.get(name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+            ):
+                raise ValueError(
+                    f"{site}: local phase representability certificate is nonfinite"
+                )
+            certificate_values[name] = float(value)
+        lower = certificate_values["final_bracket_lower"]
+        upper = certificate_values["final_bracket_upper"]
+        lower_residual = certificate_values["final_lower_residual"]
+        upper_residual = certificate_values["final_upper_residual"]
+        select_lower = abs(lower_residual) <= abs(upper_residual)
+        selected_endpoint = "lower" if select_lower else "upper"
+        selected_transfer = lower if select_lower else upper
+        selected_residual = lower_residual if select_lower else upper_residual
+        expected_tolerance = 16 * math.ulp(1.0) * max(
+            1.0,
+            abs(selected_transfer),
+            abs(selected_transfer - selected_residual),
+        )
+        if (
+            math.nextafter(lower, math.inf) != upper
+            or certificate_values["final_bracket_width"] != upper - lower
+            or lower_residual == 0
+            or upper_residual == 0
+            or math.copysign(1.0, lower_residual)
+            == math.copysign(1.0, upper_residual)
+            or certificate.get("selected_bracket_endpoint") != selected_endpoint
+            or certificate_values["phase_transfer_liquid_fraction"]
+            != selected_transfer
+            or certificate_values["residual"] != selected_residual
+            or certificate_values["residual_tolerance"] != expected_tolerance
+            or certificate_values["residual_to_tolerance_ratio"]
+            != abs(selected_residual) / expected_tolerance
+            or certificate_values["residual_to_tolerance_ratio"]
+            != representability_ratio
+            or (certificate_values["residual_to_tolerance_ratio"] > 1)
+            != (certified_exceeded_count > 0)
+            or abs(certificate_values["residual"])
+            > record["maximum_absolute_residual"]
+            or certificate_values["residual_tolerance"]
+            > record["maximum_residual_tolerance"]
+        ):
+            raise ValueError(f"{site}: local phase representability certificate changed")
+    if (
+        record["maximum_water_equivalent_tolerance"] <= 0
+        or record["maximum_water_equivalent_error_to_tolerance_ratio"] > 1
+        or record["maximum_absolute_water_equivalent_error"]
+        > record["maximum_water_equivalent_tolerance"]
+    ):
+        raise ValueError(f"{site}: local phase water conservation failed")
+    if (
+        record["internal_energy_tolerance_J_m3"] != 0
+        or record["maximum_absolute_internal_energy_error_J_m3"] != 0
+    ):
+        raise ValueError(f"{site}: local phase internal energy changed")
+    for name in (
+        "last_pre_phase_active_layer_depth_m",
+        "last_post_phase_active_layer_depth_m",
+    ):
+        value = record.get(name)
+        if not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError(f"{site}: invalid local phase-change active-layer depth")
+    if record.get("accepted") is not True:
+        raise ValueError(f"{site}: local phase-change evidence is not accepted")
+    return record
+
+
+def validate_restart_bundle(
+    path,
+    expected_sha=None,
+    expected_time=None,
+    expected_forcing_sha=None,
+    expected_schema=RESTART_SCHEMA,
+):
     if expected_sha is not None:
         require_sha(expected_sha, "restart bundle")
         if sha256(path) != expected_sha:
             raise ValueError("restart bundle checksum mismatch")
     bundle = load_json(path)
-    if bundle.get("schema") != RESTART_SCHEMA:
+    if bundle.get("schema") != expected_schema:
         raise ValueError("unexpected restart bundle schema")
     if tuple(bundle.get("site_order", ())) != SITES:
         raise ValueError("restart bundle site order changed")
     if bundle.get("contains_active_layer_memory") is not True:
         raise ValueError("restart bundle omits active-layer memory")
+    validate_initialization_receipt(bundle, expected_forcing_sha)
     time_seconds = bundle.get("time_seconds")
     if not isinstance(time_seconds, int) or time_seconds < 0:
         raise ValueError("restart bundle time is invalid")
@@ -468,6 +980,300 @@ def vector_close(left, right):
 
 def mean_rows(rows):
     return [sum(values) / len(rows) for values in zip(*rows)]
+
+
+def finite_number(value):
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(value)
+    )
+
+
+def validate_precipitation_conversion_receipt(receipt):
+    variable_keys = {
+        "raw_canonical_sha256",
+        "native_canonical_sha256",
+        "raw_min",
+        "raw_max",
+        "native_min",
+        "native_max",
+        "maximum_relation_error",
+    }
+    sites = receipt.get("site", ())
+    if [record.get("site") for record in sites] != list(SITES):
+        raise ValueError("versioned precipitation-sign site coverage changed")
+    for site_record in sites:
+        conversion = site_record.get("conversion", {})
+        if conversion.get("policy") != PRECIPITATION_SIGN_POLICY:
+            raise ValueError("versioned site precipitation-sign policy changed")
+        variables = conversion.get("variable", {})
+        if set(variables) != {"RAIN", "SNOW"}:
+            raise ValueError("versioned precipitation variable coverage changed")
+        for name, record in variables.items():
+            if not isinstance(record, dict) or set(record) != variable_keys:
+                raise ValueError(f"versioned {name} conversion receipt fields changed")
+            require_sha(record["raw_canonical_sha256"], f"versioned {name} raw")
+            require_sha(record["native_canonical_sha256"], f"versioned {name} native")
+            if set(record["raw_canonical_sha256"]) == {"0"} or set(
+                record["native_canonical_sha256"]
+            ) == {"0"}:
+                raise ValueError(f"versioned {name} canonical digest is zero")
+            numeric = tuple(record[key] for key in variable_keys if "sha256" not in key)
+            if not all(finite_number(value) for value in numeric):
+                raise ValueError(f"versioned {name} conversion receipt is nonfinite")
+            if (
+                record["raw_min"] != 0.0
+                or record["raw_max"] < record["raw_min"]
+                or record["native_max"] != 0.0
+                or math.copysign(1.0, record["native_max"]) != 1.0
+                or record["native_min"] > record["native_max"]
+            ):
+                raise ValueError(f"versioned {name} precipitation signs changed")
+            if (
+                record["maximum_relation_error"] != 0.0
+                or record["native_min"] != -record["raw_max"] * 1e-3
+            ):
+                raise ValueError(f"versioned {name} precipitation relation changed")
+
+
+def singleton_number(record, name, label):
+    value = record.get(name)
+    if not isinstance(value, list) or len(value) != 1 or not finite_number(value[0]):
+        raise ValueError(f"{label} {name} must be a finite singleton")
+    return value[0]
+
+
+def validate_cache_boundary_formula_receipt(site, comparison):
+    expected_paths = PRECIPITATION_CACHE_PATHS[site]
+    receipt = comparison.get("boundary_formula_receipt", {})
+    if comparison.get("different_leaf_paths") != expected_paths:
+        raise ValueError(f"{site}: rebuilt-cache changed paths changed")
+    if receipt.get("accepted") is not True:
+        raise ValueError(f"{site}: cache-boundary formula is not accepted")
+    if receipt.get("certified_changed_leaf_paths") != expected_paths:
+        raise ValueError(f"{site}: cache-boundary formula certification changed")
+    for name in ("predecessor_cache_sha256", "versioned_cache_sha256"):
+        require_sha(comparison.get(name), f"{site} {name}")
+        if set(comparison[name]) == {"0"}:
+            raise ValueError(f"{site}: aggregate cache digest is zero")
+    if not expected_paths:
+        if (
+            set(receipt) != {"accepted", "certified_changed_leaf_paths", "status"}
+            or receipt.get("status") != "not_applicable_bitwise_equal_cache"
+            or comparison["predecessor_cache_sha256"]
+            != comparison["versioned_cache_sha256"]
+        ):
+            raise ValueError(f"{site}: bitwise-equal cache evidence changed")
+        return
+
+    state_keys = {
+        "P_liq_m_s",
+        "P_snow_m_s",
+        "infiltration_m_s",
+        "surface_runoff_m_s",
+        "top_boundary_water_m_s",
+        "top_boundary_heat_W_m2",
+        "vapor_flux_liq_m_s",
+        "net_radiation_W_m2",
+        "latent_heat_flux_W_m2",
+        "sensible_heat_flux_W_m2",
+        "liquid_internal_energy_J_m3",
+    }
+    delta_to_state = {
+        "P_liq": "P_liq_m_s",
+        "P_snow": "P_snow_m_s",
+        "infiltration": "infiltration_m_s",
+        "runoff": "surface_runoff_m_s",
+        "water": "top_boundary_water_m_s",
+        "heat": "top_boundary_heat_W_m2",
+        "vapor": "vapor_flux_liq_m_s",
+        "radiation": "net_radiation_W_m2",
+        "latent": "latent_heat_flux_W_m2",
+        "sensible": "sensible_heat_flux_W_m2",
+        "liquid_internal_energy": "liquid_internal_energy_J_m3",
+    }
+    if set(receipt) != {
+        "accepted",
+        "certified_changed_leaf_paths",
+        "formula",
+        "predecessor",
+        "versioned",
+        "delta",
+        "predecessor_liquid_internal_energy_J_m3",
+        "versioned_liquid_internal_energy_J_m3",
+    } or receipt.get("formula") != PRECIPITATION_CACHE_POLICY["formula"]:
+        raise ValueError(f"{site}: cache-boundary formula receipt fields changed")
+    predecessor = receipt.get("predecessor", {})
+    versioned = receipt.get("versioned", {})
+    delta = receipt.get("delta", {})
+    if set(predecessor) != state_keys or set(versioned) != state_keys:
+        raise ValueError(f"{site}: cache-boundary state fields changed")
+    if set(delta) != set(delta_to_state):
+        raise ValueError(f"{site}: cache-boundary delta fields changed")
+    old = {
+        name: singleton_number(predecessor, name, f"{site} predecessor")
+        for name in state_keys
+    }
+    new = {
+        name: singleton_number(versioned, name, f"{site} versioned")
+        for name in state_keys
+    }
+    deltas = {
+        name: singleton_number(delta, name, f"{site} delta")
+        for name in delta_to_state
+    }
+    for name in ("P_liq_m_s", "P_snow_m_s"):
+        expected = 0.0 if old[name] == 0.0 else -old[name]
+        if (
+            old[name] < 0.0
+            or new[name] > 0.0
+            or (old[name] == 0.0 and math.copysign(1.0, old[name]) != 1.0)
+            or (new[name] == 0.0 and math.copysign(1.0, new[name]) != 1.0)
+            or new[name] != expected
+        ):
+            raise ValueError(f"{site}: cache precipitation sign transform changed")
+    common = (
+        "vapor_flux_liq_m_s",
+        "net_radiation_W_m2",
+        "latent_heat_flux_W_m2",
+        "sensible_heat_flux_W_m2",
+        "liquid_internal_energy_J_m3",
+    )
+    if any(new[name] != old[name] for name in common):
+        raise ValueError(f"{site}: cache formula common term changed")
+    for label, state in (("predecessor", old), ("versioned", new)):
+        if state["surface_runoff_m_s"] != abs(
+            state["P_liq_m_s"] - state["infiltration_m_s"]
+        ):
+            raise ValueError(f"{site}: {label} runoff formula changed")
+        if state["top_boundary_water_m_s"] != (
+            state["infiltration_m_s"] + state["vapor_flux_liq_m_s"]
+        ):
+            raise ValueError(f"{site}: {label} water-boundary formula changed")
+        if state["top_boundary_heat_W_m2"] != (
+            state["net_radiation_W_m2"]
+            + state["latent_heat_flux_W_m2"]
+            + state["sensible_heat_flux_W_m2"]
+            + state["infiltration_m_s"] * state["liquid_internal_energy_J_m3"]
+        ):
+            raise ValueError(f"{site}: {label} heat-boundary formula changed")
+    for name, state_name in delta_to_state.items():
+        if deltas[name] != new[state_name] - old[state_name]:
+            raise ValueError(f"{site}: {name} cache delta changed")
+    for name, state_name in (
+        ("predecessor_liquid_internal_energy_J_m3", "liquid_internal_energy_J_m3"),
+        ("versioned_liquid_internal_energy_J_m3", "liquid_internal_energy_J_m3"),
+    ):
+        side = old if name.startswith("predecessor") else new
+        if singleton_number(receipt, name, site) != side[state_name]:
+            raise ValueError(f"{site}: duplicated liquid-energy evidence changed")
+
+
+def validate_precipitation_sign_config(config, base, forcing_path, restart_path):
+    forcing = load_json(forcing_path)
+    restart = load_json(restart_path)
+    schemas = (forcing.get("schema"), restart.get("schema"))
+    if schemas == (FORCING_SCHEMA, RESTART_SCHEMA):
+        return None
+    if schemas != (VERSIONED_FORCING_SCHEMA, VERSIONED_RESTART_SCHEMA):
+        return None
+    if config.get("production_timestep_selected") is not False:
+        raise ValueError("versioned precipitation-sign config selects a production timestep")
+    if config.get("bounded_experiment_scope") != PRECIPITATION_SIGN_SCOPE:
+        raise ValueError("versioned precipitation-sign experiment scope changed")
+    conversion = forcing.get("precipitation_sign_conversion")
+    if (
+        not isinstance(conversion, dict)
+        or conversion.get("policy") != PRECIPITATION_SIGN_POLICY
+        or config.get("precipitation_sign_conversion") != conversion
+        or restart.get("precipitation_sign_conversion") != conversion
+    ):
+        raise ValueError("versioned precipitation-sign receipt changed")
+    validate_precipitation_conversion_receipt(conversion)
+
+    provider = config.get("site_provider")
+    checked_artifact(base, provider, "versioned site provider")
+    if forcing.get("site_provider") != provider or restart.get("site_provider") != provider:
+        raise ValueError("versioned site-provider cross-link changed")
+    if restart.get("forcing_manifest") != config.get("forcing_cycle_manifest"):
+        raise ValueError("versioned restart forcing cross-link changed")
+
+    predecessor_config_record = config.get("predecessor_precipitation_config")
+    predecessor_config_path = checked_artifact(
+        base, predecessor_config_record, "predecessor precipitation config"
+    )
+    predecessor_config = load_json(predecessor_config_path)
+    predecessor_forcing = config.get("predecessor_forcing_cycle_manifest")
+    predecessor_restart = config.get("predecessor_initial_restart_bundle")
+    if predecessor_config.get("forcing_cycle_manifest") != predecessor_forcing:
+        raise ValueError("predecessor forcing config cross-link changed")
+    if predecessor_config.get("initial_restart_bundle") != predecessor_restart:
+        raise ValueError("predecessor restart config cross-link changed")
+    checked_artifact(base, predecessor_forcing, "predecessor forcing manifest")
+    checked_artifact(base, predecessor_restart, "predecessor restart bundle")
+    predecessor_held = config.get("predecessor_held_config")
+    if predecessor_config.get("predecessor_held_config") != predecessor_held:
+        raise ValueError("predecessor held-config cross-link changed")
+    checked_artifact(base, predecessor_held, "predecessor held config")
+    if restart.get("predecessor_forcing_manifest") != predecessor_forcing:
+        raise ValueError("restart predecessor forcing cross-link changed")
+    if restart.get("predecessor_restart_bundle") != predecessor_restart:
+        raise ValueError("restart predecessor bundle cross-link changed")
+
+    predecessor_forcing_data = load_json(
+        resolve(base, predecessor_forcing.get("path"))
+    )
+    predecessor_provider = config.get("predecessor_site_provider_receipt")
+    if predecessor_forcing_data.get("site_provider") != predecessor_provider:
+        raise ValueError("predecessor provider forcing receipt changed")
+    if restart.get("predecessor_site_provider_receipt") != predecessor_provider:
+        raise ValueError("restart predecessor-provider receipt changed")
+    recovered = config.get("recovered_exact_predecessor_source")
+    if restart.get("recovered_exact_predecessor_source") != recovered:
+        raise ValueError("recovered predecessor-source cross-link changed")
+    if (
+        not isinstance(recovered, dict)
+        or recovered.get("schema")
+        != "climaland-casa-clm5bgc-recovered-predecessor-source-v1"
+        or recovered.get("recovery_method")
+        != "exact_inverse_of_preserved_post_receipt_source_patches"
+        or recovered.get("legacy_manifest_unmodified") is not True
+        or recovered.get("expected_legacy_receipt") != predecessor_provider
+    ):
+        raise ValueError("recovered predecessor-source receipt changed")
+    archive = recovered.get("archive")
+    if not isinstance(archive, dict) or archive.get("sha256") != predecessor_provider.get(
+        "sha256"
+    ):
+        raise ValueError("recovered predecessor-source checksum changed")
+    checked_artifact(base, archive, "recovered predecessor provider")
+
+    comparisons = restart.get("rebuilt_cache_comparison", ())
+    if config.get("rebuilt_cache_formula_receipt") != comparisons:
+        raise ValueError("rebuilt-cache receipt cross-link changed")
+    if config.get("cache_boundary_formula_policy") != PRECIPITATION_CACHE_POLICY:
+        raise ValueError("cache-boundary formula policy changed")
+    if [record.get("site") for record in comparisons] != list(SITES):
+        raise ValueError("rebuilt-cache site coverage changed")
+    for comparison in comparisons:
+        site = comparison["site"]
+        validate_cache_boundary_formula_receipt(site, comparison)
+    if restart.get("initialization_receipt_predecessor_equal") is not True:
+        raise ValueError("versioned initialization receipt changed from predecessor")
+    cache_policy = restart.get("cache_policy", {})
+    if (
+        cache_policy.get("comparison_implementation_sha256") != provider["sha256"]
+        or cache_policy.get("predecessor_model_source_sha256")
+        != predecessor_provider["sha256"]
+    ):
+        raise ValueError("versioned cache comparison source receipt changed")
+    return {
+        "forcing_schema": VERSIONED_FORCING_SCHEMA,
+        "restart_schema": VERSIONED_RESTART_SCHEMA,
+        "precipitation_receipt": conversion,
+        "site_provider": provider,
+    }
 
 
 def sum_rows(rows):
@@ -700,8 +1506,14 @@ def validate_diagnostics(path, site, phase, year, config):
         or data.get("calendar") != "365_day"
     ):
         raise ValueError(f"{site}: diagnostic identity changed")
+    state_invariants = validate_hydrology_invariants(
+        data.get("per_step_hydrology_invariants"), site, config
+    )
     layer_count, face_count, thickness, layer_mask, face_mask = validate_geometry(
         data.get("geometry"), site
+    )
+    local_phase_change = validate_local_phase_change(
+        data.get("local_phase_change"), site, config, layer_count
     )
     daily = data.get("daily", {})
     if daily.get("day") != list(range(1, 366)):
@@ -832,6 +1644,8 @@ def validate_diagnostics(path, site, phase, year, config):
         "site": site,
         "end_stock_kgC_m2": {name: float(annual_stock[name]) for name in STOCKS},
         "flux_kgC_m2": {name: float(annual_flux[name]) for name in FLUXES},
+        "per_step_hydrology_invariants": state_invariants,
+        "local_phase_change": local_phase_change,
     }
 
 
@@ -886,20 +1700,60 @@ def validate_config(path):
         raise ValueError("native active-layer policy changed")
     if config.get("scientific_policy") != SCIENTIFIC_POLICY:
         raise ValueError("native scientific policy changed")
+    if config.get("local_phase_change_policy") != LOCAL_PHASE_CHANGE_POLICY:
+        raise ValueError("native local phase-change policy changed")
+    if not isinstance(config.get("production_timestep_selected"), bool):
+        raise ValueError("production timestep selection must be boolean")
+    validate_time_stepping(config)
     base = os.path.dirname(os.path.abspath(path))
     annual_path = checked_artifact(base, config.get("annual_hybrid_evidence"), "annual hybrid report")
-    validate_annual_evidence(annual_path, config["annual_hybrid_evidence"]["sha256"])
+    annual_report = validate_annual_evidence(
+        annual_path, config["annual_hybrid_evidence"]["sha256"]
+    )
     initial_restart = checked_artifact(base, config.get("initial_restart_bundle"), "initial restart bundle")
-    validate_restart_bundle(
+    forcing = checked_artifact(
+        base, config.get("forcing_cycle_manifest"), "forcing-cycle manifest"
+    )
+    versioned = validate_precipitation_sign_config(
+        config, base, forcing, initial_restart
+    )
+    restart_bundle = validate_restart_bundle(
         initial_restart,
         config["initial_restart_bundle"]["sha256"],
         initial_time,
+        expected_schema=(
+            RESTART_SCHEMA if versioned is None else versioned["restart_schema"]
+        ),
     )
-    forcing = checked_artifact(base, config.get("forcing_cycle_manifest"), "forcing-cycle manifest")
+    validate_forcing_evidence(
+        forcing,
+        annual_report,
+        expected_schema=(
+            FORCING_SCHEMA if versioned is None else versioned["forcing_schema"]
+        ),
+        expected_precipitation_receipt=(
+            None if versioned is None else versioned["precipitation_receipt"]
+        ),
+        expected_site_provider=(
+            None if versioned is None else versioned["site_provider"]
+        ),
+    )
+    validate_initialization_receipt(restart_bundle, sha256(forcing))
     return config, base, annual_path, initial_restart, forcing
 
 
-def validate_year_manifest(path, config_path, config, phase, year, input_sha, annual_sha, forcing_sha, start_time):
+def validate_year_manifest(
+    path,
+    config_path,
+    config,
+    phase,
+    year,
+    input_sha,
+    annual_sha,
+    forcing_sha,
+    start_time,
+    initialization_receipt,
+):
     manifest = load_json(path)
     expected = {
         "schema": YEAR_SCHEMA,
@@ -916,6 +1770,10 @@ def validate_year_manifest(path, config_path, config, phase, year, input_sha, an
         "model_policy": MODEL_POLICY,
         "active_layer_policy": ACTIVE_LAYER_POLICY,
         "scientific_policy": SCIENTIFIC_POLICY,
+        "time_stepping": config["time_stepping"],
+        "hydrology_invariant_policy": HYDROLOGY_INVARIANT_POLICY,
+        "local_phase_change_policy": LOCAL_PHASE_CHANGE_POLICY,
+        "production_timestep_selected": config["production_timestep_selected"],
     }
     for key, value in expected.items():
         if manifest.get(key) != value:
@@ -944,12 +1802,24 @@ def validate_year_manifest(path, config_path, config, phase, year, input_sha, an
         raise ValueError("runner active-layer provenance changed")
     if provenance.get("scientific_policy") != SCIENTIFIC_POLICY:
         raise ValueError("runner scientific policy changed")
+    if provenance.get("time_stepping") != config["time_stepping"]:
+        raise ValueError("runner time-stepping provenance changed")
+    if provenance.get("hydrology_invariant_policy") != HYDROLOGY_INVARIANT_POLICY:
+        raise ValueError("runner hydrology invariant policy changed")
+    if provenance.get("local_phase_change_policy") != LOCAL_PHASE_CHANGE_POLICY:
+        raise ValueError("runner local phase-change policy changed")
+    if provenance.get("production_timestep_selected") is not True:
+        raise ValueError("runner production timestep selection changed")
+    if provenance.get("initialization_receipt") != initialization_receipt:
+        raise ValueError("runner initialization receipt changed")
     output = checked_artifact(base, manifest.get("output_restart_bundle"), "output restart bundle")
-    validate_restart_bundle(
+    output_bundle = validate_restart_bundle(
         output,
         manifest["output_restart_bundle"]["sha256"],
         start_time + YEAR_SECONDS,
     )
+    if output_bundle.get("initialization_receipt") != initialization_receipt:
+        raise ValueError("output restart initialization receipt changed")
     diagnostic_entries = manifest.get("site_diagnostics", [])
     if [entry.get("site") for entry in diagnostic_entries] != list(SITES):
         raise ValueError("year diagnostics are incomplete")
@@ -1056,7 +1926,15 @@ def preserve_restart(source_bundle, destination):
     return target_bundle
 
 
-def incomplete_report(config_path, config, annual_path, forcing_path, years, reason):
+def incomplete_report(
+    config_path,
+    config,
+    annual_path,
+    forcing_path,
+    years,
+    reason,
+    initialization_receipt,
+):
     return {
         "schema": REPORT_SCHEMA,
         "issue": 93,
@@ -1073,6 +1951,11 @@ def incomplete_report(config_path, config, annual_path, forcing_path, years, rea
         "model_policy": MODEL_POLICY,
         "active_layer_policy": ACTIVE_LAYER_POLICY,
         "scientific_policy": SCIENTIFIC_POLICY,
+        "time_stepping": config["time_stepping"],
+        "initialization_receipt": initialization_receipt,
+        "hydrology_invariant_policy": HYDROLOGY_INVARIANT_POLICY,
+        "local_phase_change_policy": LOCAL_PHASE_CHANGE_POLICY,
+        "production_timestep_selected": config["production_timestep_selected"],
         "production_year": None,
     }
 
@@ -1081,8 +1964,11 @@ def run_workflow(config_path, output, runner):
     config_path = os.path.abspath(config_path)
     output = os.path.abspath(output)
     config, _, annual_path, current_restart, forcing_path = validate_config(config_path)
+    if config["production_timestep_selected"] is not True:
+        raise ValueError("production timestep is not selected")
     os.makedirs(output, exist_ok=True)
     current_sha = sha256(current_restart)
+    initialization_receipt = load_json(current_restart)["initialization_receipt"]
     previous_summaries = None
     transitions = []
     year_records = []
@@ -1105,12 +1991,17 @@ def run_workflow(config_path, output, runner):
             sha256(annual_path),
             sha256(forcing_path),
             start_time,
+            initialization_receipt,
         )
         record = {
             "year": year,
             "year_manifest": os.path.relpath(year_manifest, output),
             "year_manifest_sha256": sha256(year_manifest),
             "output_restart_bundle_sha256": manifest["output_restart_bundle"]["sha256"],
+            "per_step_hydrology_invariants": {
+                summary["site"]: summary["per_step_hydrology_invariants"]
+                for summary in summaries
+            },
         }
         if previous_summaries is not None:
             drift = drift_report(previous_summaries, summaries, year - 1, year, policy)
@@ -1135,6 +2026,7 @@ def run_workflow(config_path, output, runner):
             forcing_path,
             year_records,
             "maximum relaxation years reached before the declared drift criterion passed",
+            initialization_receipt,
         )
         write_json(os.path.join(output, "relaxation_workflow_report.json"), report)
         raise ValueError(report["reason"])
@@ -1146,7 +2038,7 @@ def run_workflow(config_path, output, runner):
     production_start = initial_time + convergence_year * YEAR_SECONDS
     if not os.path.isfile(production_manifest):
         run_year(runner, config_path, production_directory, "production", 1, preserved, preserved_sha, production_start)
-    validate_year_manifest(
+    _, _, production_summaries = validate_year_manifest(
         production_manifest,
         config_path,
         config,
@@ -1156,6 +2048,7 @@ def run_workflow(config_path, output, runner):
         sha256(annual_path),
         sha256(forcing_path),
         production_start,
+        initialization_receipt,
     )
     report = {
         "schema": REPORT_SCHEMA,
@@ -1176,11 +2069,20 @@ def run_workflow(config_path, output, runner):
             "year_manifest": os.path.relpath(production_manifest, output),
             "year_manifest_sha256": sha256(production_manifest),
             "excluded_from_convergence": True,
+            "per_step_hydrology_invariants": {
+                summary["site"]: summary["per_step_hydrology_invariants"]
+                for summary in production_summaries
+            },
         },
         "claims": CLAIMS,
         "model_policy": MODEL_POLICY,
         "active_layer_policy": ACTIVE_LAYER_POLICY,
         "scientific_policy": SCIENTIFIC_POLICY,
+        "time_stepping": config["time_stepping"],
+        "initialization_receipt": initialization_receipt,
+        "hydrology_invariant_policy": HYDROLOGY_INVARIANT_POLICY,
+        "local_phase_change_policy": LOCAL_PHASE_CHANGE_POLICY,
+        "production_timestep_selected": config["production_timestep_selected"],
     }
     write_json(os.path.join(output, "relaxation_workflow_report.json"), report)
     return report
@@ -1204,6 +2106,17 @@ def validate_output(config_path, output):
         raise ValueError("relaxation active-layer boundary changed")
     if report.get("scientific_policy") != SCIENTIFIC_POLICY:
         raise ValueError("relaxation scientific boundary changed")
+    if report.get("time_stepping") != config["time_stepping"]:
+        raise ValueError("relaxation time-stepping boundary changed")
+    initialization_receipt = load_json(initial_restart)["initialization_receipt"]
+    if report.get("initialization_receipt") != initialization_receipt:
+        raise ValueError("relaxation initialization receipt changed")
+    if report.get("hydrology_invariant_policy") != HYDROLOGY_INVARIANT_POLICY:
+        raise ValueError("relaxation hydrology invariant policy changed")
+    if report.get("local_phase_change_policy") != LOCAL_PHASE_CHANGE_POLICY:
+        raise ValueError("relaxation local phase-change policy changed")
+    if report.get("production_timestep_selected") is not True:
+        raise ValueError("relaxation production timestep selection changed")
     current_sha = sha256(initial_restart)
     initial_time = config["initial_time_seconds"]
     previous = None
@@ -1225,7 +2138,14 @@ def validate_output(config_path, output):
             sha256(annual_path),
             sha256(forcing_path),
             initial_time + (expected_year - 1) * YEAR_SECONDS,
+            initialization_receipt,
         )
+        expected_invariants = {
+            summary["site"]: summary["per_step_hydrology_invariants"]
+            for summary in summaries
+        }
+        if record.get("per_step_hydrology_invariants") != expected_invariants:
+            raise ValueError("relaxation hydrology invariant summary changed")
         if previous is not None:
             calculated = drift_report(previous, summaries, expected_year - 1, expected_year, config["relaxation_policy"])
             drift_path = resolve(output, record.get("annual_drift_report"))
@@ -1252,7 +2172,7 @@ def validate_output(config_path, output):
     production_manifest = resolve(output, production.get("year_manifest"))
     if sha256(production_manifest) != production.get("year_manifest_sha256"):
         raise ValueError("production manifest checksum changed")
-    validate_year_manifest(
+    _, _, production_summaries = validate_year_manifest(
         production_manifest,
         config_path,
         config,
@@ -1262,7 +2182,17 @@ def validate_output(config_path, output):
         sha256(annual_path),
         sha256(forcing_path),
         initial_time + convergence_year * YEAR_SECONDS,
+        initialization_receipt,
     )
+    expected_production_invariants = {
+        summary["site"]: summary["per_step_hydrology_invariants"]
+        for summary in production_summaries
+    }
+    if (
+        production.get("per_step_hydrology_invariants")
+        != expected_production_invariants
+    ):
+        raise ValueError("production hydrology invariant summary changed")
     return report
 
 

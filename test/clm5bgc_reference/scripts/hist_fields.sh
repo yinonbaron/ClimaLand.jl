@@ -150,6 +150,18 @@ FIELDS_LEACH_FIRE="'M_LITR1C_TO_LEACHING', 'M_LITR2C_TO_LEACHING', 'M_LITR3C_TO_
               'M_LITR1N_TO_FIRE_vr', 'M_LITR2N_TO_FIRE_vr', 'M_LITR3N_TO_FIRE_vr',
               'M_CWDN_TO_FIRE_vr'"
 
+# Minimal case-local tape for the CASA-forced carbon reference.
+# Keep this aligned with casa_forced_case/package_forced_reference.py.
+FIELDS_CASA_FORCED="$FIELDS_POOLS_C,
+              'LITR1C_EXT_TRANSP_vr', 'LITR2C_EXT_TRANSP_vr', 'LITR3C_EXT_TRANSP_vr',
+              'CWDC_EXT_TRANSP_vr', 'SOIL1C_EXT_TRANSP_vr', 'SOIL2C_EXT_TRANSP_vr',
+              'SOIL3C_EXT_TRANSP_vr',
+              'LITR1C_EXT_DIRECT_vr', 'LITR2C_EXT_DIRECT_vr', 'LITR3C_EXT_DIRECT_vr',
+              'CWDC_EXT_DIRECT_vr', 'SOIL1C_EXT_DIRECT_vr', 'SOIL2C_EXT_DIRECT_vr',
+              'SOIL3C_EXT_DIRECT_vr',
+              'HR_vr', 'TSOI', 'SOILPSI', 'O_SCALAR', 'FPI_vr', 'SOM_DIFFUS_COEF',
+              $FIELDS_FORCING"
+
 FIELDS_INSTRUMENTED_TSTEP="$FIELDS_STOCK_TSTEP,
               $FIELDS_EXT_TRANSP,
               $FIELDS_EXT_DIRECT,

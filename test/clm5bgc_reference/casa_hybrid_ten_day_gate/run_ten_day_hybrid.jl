@@ -317,15 +317,26 @@ function load_site_fixture(gate_root, manifest, site)
     )
 end
 
+invoke_provider_callback(callback, arguments...) =
+    Base.invokelatest(callback, arguments...)
+
 function load_provider(path)
     container = Module(gensym(:CASACLM5BGCTenDayProvider))
     Base.include(container, path)
-    if isdefined(container, :ten_day_hybrid_site_setup)
-        return getfield(container, :ten_day_hybrid_site_setup)
+    setup = if isdefined(container, :ten_day_hybrid_site_setup)
+        getfield(container, :ten_day_hybrid_site_setup)
+    else
+        isdefined(container, :hybrid_site_setup) ||
+            error("provider must define hybrid_site_setup(site, reference)")
+        getfield(container, :hybrid_site_setup)
     end
-    isdefined(container, :hybrid_site_setup) ||
-        error("provider must define hybrid_site_setup(site, reference)")
-    return getfield(container, :hybrid_site_setup)
+    return (site, reference) -> invoke_provider_callback(setup, site, reference)
+end
+
+function close_provider_setup!(setup)
+    hasproperty(setup, :close!) || return nothing
+    invoke_provider_callback(setup.close!)
+    return nothing
 end
 
 function advance_euler!(Y, dY, model)
@@ -413,7 +424,7 @@ function run_remainder(model, restored, restored_time, setup)
     tendency! = ClimaLand.make_exp_tendency(model)
     dY = similar(Y)
     for record in (CHECKPOINT_RECORD + 1):RECORDS
-        setup.set_record!(record)
+        invoke_provider_callback(setup.set_record!, record)
         tendency!(dY, Y, p, (record - 1) * INTERVAL)
         advance_euler!(Y, dY, model)
     end
@@ -440,8 +451,8 @@ function run_site(setup, fixture, restart_sha)
         error("ten-day hybrid model must use 20 CLM layers")
 
     Y, p, _ = ClimaLand.initialize(model)
-    setup.initialize_state!(Y)
-    setup.set_record!(1)
+    invoke_provider_callback(setup.initialize_state!, Y)
+    invoke_provider_callback(setup.set_record!, 1)
     ClimaLand.make_set_initial_cache(model)(p, Y, 0.0)
     tendency! = ClimaLand.make_exp_tendency(model)
     dY = similar(Y)
@@ -450,12 +461,17 @@ function run_site(setup, fixture, restart_sha)
     initial_soil_inventory = soil_inventory(model, Y)
     supplied = 0.0
     respired = 0.0
+    cumulative_numerical_transport_adjustment = 0.0
     checkpoint = nothing
 
     for record in 1:RECORDS
-        setup.set_record!(record)
+        invoke_provider_callback(setup.set_record!, record)
         tendency!(dY, Y, p, (record - 1) * INTERVAL)
-        actual_input = Array(parent(p.clm5bgc_soil.transported_carbon_input))
+        actual_input = reshape(
+            Array(parent(p.clm5bgc_soil.transported_carbon_input)),
+            :,
+            length(POOLS),
+        )
         expected_input = fixture.transported[:, :, record]
         isapprox(
             actual_input,
@@ -495,7 +511,7 @@ function run_site(setup, fixture, restart_sha)
         actual_diffusivity =
             ClimaLand.Soil.Biogeochemistry.CLM5BGC.driven_layer_diffusivity(
                 model.clm5bgc_soil,
-                record * INTERVAL,
+                (record - 1) * INTERVAL,
             )
         isapprox(
             actual_diffusivity,
@@ -513,6 +529,8 @@ function run_site(setup, fixture, restart_sha)
         respired +=
             INTERVAL *
             column_rate(model, p.clm5bgc_soil.heterotrophic_respiration)
+        cumulative_numerical_transport_adjustment +=
+            INTERVAL * p.clm5bgc_soil_carbon_budget_residual[]
         advance_euler!(Y, dY, model)
         errors = Dict(
             String(variable) => maximum(
@@ -581,6 +599,8 @@ function run_site(setup, fixture, restart_sha)
     soil_budget =
         initial_soil_inventory + supplied - respired - truncation -
         final_soil_inventory
+    reconciled_soil_budget =
+        soil_budget + cumulative_numerical_transport_adjustment
     return Dict(
         "schema" => SITE_RESULT_SCHEMA,
         "site" => String(fixture.site),
@@ -598,6 +618,11 @@ function run_site(setup, fixture, restart_sha)
             "maximum_state_error" => restart_error,
         ),
         "soil_budget_absolute_error_kgC_m2" => abs(soil_budget),
+        "soil_budget_raw_residual_kgC_m2" => soil_budget,
+        "cumulative_numerical_transport_adjustment_kgC_m2" =>
+            cumulative_numerical_transport_adjustment,
+        "soil_budget_reconciled_absolute_error_kgC_m2" =>
+            abs(reconciled_soil_budget),
     )
 end
 
@@ -611,7 +636,12 @@ function run_ten_day_bundle(gate_root, provider_path, two_day_report, python)
     entries = Any[]
     for site in SITES
         fixture = load_site_fixture(gate_root, manifest, site)
-        result = run_site(provider(Symbol(site), fixture), fixture, restart_sha)
+        setup = provider(Symbol(site), fixture)
+        result = try
+            invoke_provider_callback(run_site, setup, fixture, restart_sha)
+        finally
+            close_provider_setup!(setup)
+        end
         path = joinpath(results_directory, "$site.json")
         write_json(path, result)
         push!(

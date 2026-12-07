@@ -4,6 +4,7 @@ source_root = "/gpfs01/work/yinonmb/climaland-linux-reference/biogeochem_testbed
 source_commit = "27ae1a0b673411642cd780ecad66d1c8f84e6a58"
 data_root = "/gpfs01/work/yinonmb/DATASERVER/model/CLM5/testbed_input_wieder_2023"
 output_directory = "/gpfs01/work/yinonmb/climaland-casa-clm5bgc/four_site_checkpoints"
+fortran_reference_directory = "/gpfs01/work/yinonmb/climaland-casa-clm5bgc/four_site_fortran_reference"
 handoff_stage = "normal_spin"
 
 [driver_archive]

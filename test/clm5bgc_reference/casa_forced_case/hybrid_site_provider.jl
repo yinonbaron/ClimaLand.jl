@@ -44,7 +44,7 @@ function checked_site_assets(reference)
     )
     forcing_records = get(record, "forcing_assets", Any[])
     roles = String.(getindex.(forcing_records, "role"))
-    sort(roles) == sort(collect(REQUIRED_ASSET_ROLES)) ||
+    sort(collect(roles)) == sort(collect(REQUIRED_ASSET_ROLES)) ||
         error("CASA manifest forcing asset roles are incomplete or repeated")
     forcing = map(forcing_records) do asset
         role = String(asset["role"])
@@ -81,8 +81,14 @@ function checked_site_assets(reference)
         pft = identities[2],
         grid_i = identities[3],
         grid_j = identities[4],
-        coverage_grid = (; path = coverage_grid),
-        checkpoint = (; path = checkpoint),
+        coverage_grid = (;
+            path = coverage_grid,
+            sha256 = lowercase(String(record["coverage_grid_sha256"])),
+        ),
+        checkpoint = (;
+            path = checkpoint,
+            sha256 = lowercase(String(checkpoint_record["sha256"])),
+        ),
         forcing,
     )
     return (; site, provider, checkpoint)
@@ -101,7 +107,7 @@ function record_index(time, record_count)
         throw(ArgumentError("driver time must be finite and nonnegative"))
     index = max(1, ceil(Int, time / INTERVAL_SECONDS))
     index <= record_count ||
-        throw(ArgumentError("driver time exceeds the two-day reference"))
+        throw(ArgumentError("driver time exceeds the recorded reference"))
     return index
 end
 
@@ -119,6 +125,32 @@ function layer_driver(values, geometry)
     end
 end
 
+function node_driver(values, geometry)
+    size(values, 1) == length(geometry.node_depth) ||
+        throw(ArgumentError("driver node count differs from CLM geometry"))
+    nodes = -geometry.node_depth
+    record_count = size(values, 2)
+    return function (z, time)
+        node = argmin(abs.(nodes .- z))
+        isapprox(nodes[node], z; rtol = 0, atol = 64eps(Float64)) || throw(
+            ArgumentError("driver queried outside the recorded CLM nodes"),
+        )
+        return values[node, record_index(time, record_count)]
+    end
+end
+
+function plant_on_surface(plant, surface)
+    return PlantCASA.CASAPlantModel{Float64}(;
+        configuration = plant.configuration,
+        parameters = plant.parameters,
+        nitrogen_parameters = plant.nitrogen_parameters,
+        drivers = plant.drivers,
+        nitrogen_drivers = plant.nitrogen_drivers,
+        domain = surface,
+        temporal_mode = plant.temporal_mode,
+    )
+end
+
 function build_integrated_model(reference, plant, coupling)
     bedrock_layer = count(reference.active_layer)
     reference.active_layer ==
@@ -127,6 +159,8 @@ function build_integrated_model(reference, plant, coupling)
     bedrock_layer > 0 || error("CASA tape has no active soil layer")
     domain =
         CLM5BGC.clm5bgc_column(Float64; layer_thicknesses = reference.thickness)
+    shared_plant =
+        plant_on_surface(plant, ClimaLand.Domains.obtain_surface_domain(domain))
     geometry = CLM5BGC.layer_geometry(reference.thickness; bedrock_layer)
     drivers = CLM5BGC.PrescribedDrivers(;
         soil_temperature = layer_driver(reference.soil_temperature, geometry),
@@ -140,18 +174,23 @@ function build_integrated_model(reference, plant, coupling)
             geometry,
         ),
         sand_fraction = layer_driver(reference.sand_fraction, geometry),
-        soil_organic_matter_diffusivity = layer_driver(
+        soil_organic_matter_diffusivity = node_driver(
             reference.diffusivity,
             geometry,
         ),
     )
     soil = CLM5BGC.CLM5BGCSoilModel{Float64}(;
         domain,
+        geometry,
         drivers,
         temporal_mode = ClimaLand.Soil.Biogeochemistry.LegacyDaily(),
         bedrock_layer,
     )
-    return ClimaLand.CASAPlantCLM5BGCSoilModel{Float64}(plant, soil, coupling)
+    return ClimaLand.CASAPlantCLM5BGCSoilModel{Float64}(
+        shared_plant,
+        soil,
+        coupling,
+    )
 end
 
 function initialize_state!(Y, model, plant, checkpoint, initial_pools)
@@ -189,7 +228,7 @@ function hybrid_site_setup(site, reference)
     site == reference.site || error("requested site differs from reference")
     assets = checked_site_assets(reference)
     tape_provider = load_tape_provider(assets.provider)
-    plant_setup = tape_provider.build_site(assets.site)
+    plant_setup = Base.invokelatest(tape_provider.build_site, assets.site)
     model = build_integrated_model(
         reference,
         plant_setup.model,
@@ -200,14 +239,14 @@ function hybrid_site_setup(site, reference)
             day = fld(Int(time), 86400) + 1
             1 <= day <= 2 ||
                 error("two-day CASA forcing index is out of range")
-            plant_setup.update_daily_forcing!(day)
+            Base.invokelatest(plant_setup.update_daily_forcing!, day)
             nothing
         end
     initialize! =
         Y -> initialize_state!(
             Y,
             model,
-            plant_setup.model,
+            model.casa_plant,
             assets.checkpoint,
             reference.initial_pools,
         )

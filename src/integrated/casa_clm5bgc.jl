@@ -100,6 +100,7 @@ function CASAPlantCLM5BGCSoilModel{FT}(
         parameters = clm5bgc_soil.parameters,
         drivers = coupled_drivers,
         domain = clm5bgc_soil.domain,
+        geometry = clm5bgc_soil.geometry,
         temporal_mode = clm5bgc_soil.temporal_mode,
         bedrock_layer = clm5bgc_soil.geometry.bedrock_layer,
     )

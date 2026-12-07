@@ -82,6 +82,10 @@ function coupled_model(
 ) where {FT}
     thicknesses = FT.(collect(layer_thicknesses))
     soil_domain = CLM5BGC.clm5bgc_column(FT; layer_thicknesses = thicknesses)
+    geometry = CLM5BGC.layer_geometry(
+        thicknesses;
+        bedrock_layer = isnothing(bedrock_layer) ? length(thicknesses) : bedrock_layer,
+    )
     surface_domain =
         isnothing(plant_domain) ?
         ClimaLand.Domains.obtain_surface_domain(soil_domain) : plant_domain
@@ -101,6 +105,7 @@ function coupled_model(
     )
     soil = CLM5BGC.CLM5BGCSoilModel{FT}(;
         domain = soil_domain,
+        geometry,
         drivers = CLM5BGC.PrescribedDrivers(;
             soil_temperature,
             soil_matric_potential = (z, t) -> FT(-15),

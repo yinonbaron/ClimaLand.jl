@@ -29,14 +29,15 @@ function required_environment(name)
     return abspath(value)
 end
 
-function canonical_variable(dataset, name, dimensions)
+function canonical_variable(dataset, name, dimensions; raw = false)
     variable = dataset[name]
     actual = String.(NCDatasets.dimnames(variable))
     Set(actual) == Set(dimensions) && length(actual) == length(dimensions) ||
         error("$name dimensions are $(Tuple(actual)); expected $dimensions")
     permutation =
         map(dimension -> only(findall(==(dimension), actual)), dimensions)
-    values = Float64.(NCDatasets.nomissing(Array(variable)))
+    stored = raw ? variable.var[:] : Array(variable)
+    values = Float64.(NCDatasets.nomissing(stored))
     return permutedims(values, permutation)
 end
 
@@ -102,7 +103,7 @@ function load_tape(manifest_path, site)
     path = tape_path_for_site(manifest_path, site)
     return NCDatasets.NCDataset(path) do dataset
         thickness = canonical_variable(dataset, "layer_thickness", ("layer",))
-        time = canonical_variable(dataset, "time", ("time",))
+        time = canonical_variable(dataset, "time", ("time",); raw = true)
         transported = canonical_variable(
             dataset,
             "transported_carbon_input",
@@ -245,7 +246,24 @@ function advance_euler!(Y, dY, model, dt)
     return Y
 end
 
-pool_vector_field_matrix(field) = Array(parent(field))
+pool_vector_field_matrix(field) =
+    reshape(Array(parent(field)), :, length(POOL_NAMES))
+
+function soil_inventory(model, Y)
+    thickness = model.clm5bgc_soil.geometry.thickness
+    return sum(
+        sum(
+            reverse(
+                vec(Array(parent(getproperty(Y.clm5bgc_soil, variable)))),
+            ) .* thickness,
+        ) for variable in POOL_VARIABLES
+    )
+end
+
+function column_rate(model, field)
+    values = reverse(vec(Array(parent(field))))
+    return sum(values .* model.clm5bgc_soil.geometry.thickness)
+end
 
 function assert_driver(field, expected, label)
     actual = vec(Array(parent(field)))
@@ -253,13 +271,25 @@ function assert_driver(field, expected, label)
         error("annual integrated $label differs from the validated driver")
 end
 
+invoke_provider_callback(callback, arguments...) =
+    Base.invokelatest(callback, arguments...)
+
 function load_provider(path)
     module_container = Module(gensym(:CASACLM5BGCAnnualProvider))
     Base.include(module_container, path)
-    isdefined(module_container, :annual_hybrid_site_setup) || error(
-        "annual provider must define annual_hybrid_site_setup(site, fixture)",
-    )
-    return getfield(module_container, :annual_hybrid_site_setup)
+    Base.invokelatest(isdefined, module_container, :annual_hybrid_site_setup) ||
+        error(
+            "annual provider must define annual_hybrid_site_setup(site, fixture)",
+        )
+    setup =
+        Base.invokelatest(getfield, module_container, :annual_hybrid_site_setup)
+    return (site, fixture) -> invoke_provider_callback(setup, site, fixture)
+end
+
+function close_provider_setup!(setup)
+    hasproperty(setup, :close!) || return nothing
+    invoke_provider_callback(setup.close!)
+    return nothing
 end
 
 function run_annual_site(setup, fixture, receipt)
@@ -294,8 +324,8 @@ function run_annual_site(setup, fixture, receipt)
         error("annual hybrid model geometry differs from the CASA tape")
 
     Y, p, _ = ClimaLand.initialize(model)
-    setup.initialize_state!(Y)
-    setup.set_record!(1)
+    invoke_provider_callback(setup.initialize_state!, Y)
+    invoke_provider_callback(setup.set_record!, 1)
     ClimaLand.make_set_initial_cache(model)(p, Y, 0.0)
     tendency! = ClimaLand.make_exp_tendency(model)
     dY = similar(Y)
@@ -304,9 +334,12 @@ function run_annual_site(setup, fixture, receipt)
     actual_pools = zeros(Float64, length(POOL_NAMES), layers, records)
     actual_respiration = zeros(Float64, layers, records)
     budget_residuals = zeros(Float64, length(BUDGET_NAMES), records)
+    initial_soil_inventory = soil_inventory(model, Y)
+    supplied = 0.0
+    respired = 0.0
 
     for record in 1:records
-        setup.set_record!(record)
+        invoke_provider_callback(setup.set_record!, record)
         tendency!(dY, Y, p, (record - 1) * 1800.0)
         actual_input =
             pool_vector_field_matrix(p.clm5bgc_soil.transported_carbon_input)
@@ -348,7 +381,7 @@ function run_annual_site(setup, fixture, receipt)
         actual_diffusivity =
             ClimaLand.Soil.Biogeochemistry.CLM5BGC.driven_layer_diffusivity(
                 model.clm5bgc_soil,
-                record * 1800.0,
+                (record - 1) * 1800.0,
             )
         isapprox(
             actual_diffusivity,
@@ -366,6 +399,10 @@ function run_annual_site(setup, fixture, receipt)
         actual_respiration[:, record] .= reverse(
             vec(Array(parent(p.clm5bgc_soil.heterotrophic_respiration))),
         )
+        supplied += 1800.0 * sum(p.clm5bgc_surface_input[])
+        respired +=
+            1800.0 *
+            column_rate(model, p.clm5bgc_soil.heterotrophic_respiration)
         advance_euler!(Y, dY, model, 1800.0)
         for (pool, variable) in enumerate(POOL_VARIABLES)
             actual_pools[pool, :, record] .= reverse(
@@ -373,6 +410,11 @@ function run_annual_site(setup, fixture, receipt)
             )
         end
     end
+    final_soil_inventory = soil_inventory(model, Y)
+    truncation = column_rate(model, Y.clm5bgc_soil.c_truncation)
+    raw_soil_budget_residual =
+        initial_soil_inventory + supplied - respired - truncation -
+        final_soil_inventory
     return AnnualSiteSeries(
         String(fixture.site),
         fixture.thickness,
@@ -382,6 +424,7 @@ function run_annual_site(setup, fixture, receipt)
         fixture.reference_respiration,
         fixture.transported,
         budget_residuals,
+        raw_soil_budget_residual,
     )
 end
 
@@ -426,7 +469,11 @@ function main()
     series = map(REFERENCE_SITES) do site
         fixture = load_annual_fixture(bundle, litter_manifest, site)
         setup = annual_hybrid_site_setup(Symbol(site), fixture)
-        result = run_annual_site(setup, fixture, receipt)
+        result = try
+            invoke_provider_callback(run_annual_site, setup, fixture, receipt)
+        finally
+            close_provider_setup!(setup)
+        end
         annual_acceptance(result).accepted ||
             error("annual hybrid parity envelopes failed for $site")
         result

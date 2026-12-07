@@ -102,6 +102,26 @@ end
         )[:]
         @test reverse(diff(z_faces)) ≈ thicknesses rtol = 8eps(FT)
 
+        drivers = CLM5BGC.PrescribedDrivers(;
+            soil_temperature = (z, t) -> FT(285),
+            soil_matric_potential = (z, t) -> FT(-0.05),
+        )
+        geometry = CLM5BGC.layer_geometry(thicknesses; bedrock_layer = 17)
+        model = CLM5BGC.CLM5BGCSoilModel{FT}(; domain, drivers, geometry)
+        @test model.geometry === geometry
+        @test model.geometry.thickness == thicknesses
+        mismatched = copy(thicknesses)
+        mismatched[1] += FT(0.001)
+        mismatched_domain =
+            CLM5BGC.clm5bgc_column(FT; layer_thicknesses = mismatched)
+        @test_throws "geometry interfaces must match" CLM5BGC.CLM5BGCSoilModel{
+            FT,
+        }(;
+            domain = mismatched_domain,
+            drivers,
+            geometry,
+        )
+
         @test_throws "must all be positive" CLM5BGC.layer_interfaces(
             FT[0.1, -0.1],
         )
@@ -361,16 +381,39 @@ end
             false,
         ]
 
-        # Base rates: CENTURY turnover times, in inverse seconds.
+        # Base rates use the promoted values stored in the CLM parameter file.
         rates = CLM5BGC.base_rate_constants(parameters)
         seconds_per_year = FT(86400) * FT(365)
-        @test rates[1] ≈ FT(18.5) / seconds_per_year
-        @test rates[2] ≈ FT(4.9) / seconds_per_year
+        parameter_turnover = (
+            parameters.turnover_time_litter_metabolic,
+            parameters.turnover_time_litter_cellulose_lignin,
+            parameters.turnover_time_cwd,
+            parameters.turnover_time_soil_active,
+            parameters.turnover_time_soil_slow,
+            parameters.turnover_time_soil_passive,
+        )
+        if FT === Float64
+            @test parameter_turnover == (
+                0.0540540553629398,
+                0.204081624746323,
+                3.33333325386047,
+                0.136986300349236,
+                5.0,
+                222.222229003906,
+            )
+            @test parameters.turnover_time_cwd != 1 / 0.3
+        end
+        pool_turnover = FT[
+            parameter_turnover[1],
+            parameter_turnover[2],
+            parameter_turnover[2],
+            parameter_turnover[3],
+            parameter_turnover[4],
+            parameter_turnover[5],
+            parameter_turnover[6],
+        ]
+        @test collect(rates) == one(FT) ./ (seconds_per_year .* pool_turnover)
         @test rates[2] == rates[3]
-        @test rates[4] ≈ FT(0.3) / seconds_per_year
-        @test rates[5] ≈ FT(7.3) / seconds_per_year
-        @test rates[6] ≈ FT(0.2) / seconds_per_year
-        @test rates[7] ≈ FT(0.0045) / seconds_per_year
         # The passive pool is the slowest by three orders of magnitude.
         @test rates[7] < rates[6] < rates[5]
     end
@@ -422,6 +465,51 @@ end
         )
         @test all(iszero, stopped)
     end
+end
+
+@testset "CLM5BGC legacy source preserves Fortran mutation order" begin
+    FT = Float64
+    parameters = CLM5BGC.CLM5BGCSoilModelParameters{FT}()
+    pools = FT.((0.076, 2.01, 0.73, 32.7, 0.99, 21.1, 13.1))
+    bundle = CLM5BGC.cascade_flux_bundle(
+        parameters,
+        FT(28),
+        pools...,
+        FT(0.83),
+        FT(0.47),
+    )
+    transported = StaticArrays.SVector{CLM5BGC.N_POOLS, FT}(
+        3.1e-10,
+        1.7e-9,
+        8.2e-10,
+        4.3e-7,
+        0,
+        0,
+        0,
+    )
+    dt = FT(1800)
+    actual = CLM5BGC.legacy_source_increment(transported, bundle, dt)
+    expected = transported .* dt
+    respiration = CLM5BGC.pathway_respiration(bundle)
+    transfers = CLM5BGC.pathway_transfers(bundle)
+    cascade = CLM5BGC.decomposition_cascade(parameters, FT(28))
+    for index in eachindex(cascade)
+        donor = cascade[index].donor
+        expected = StaticArrays.setindex(
+            expected,
+            expected[donor] - (respiration[index] + transfers[index]) * dt,
+            donor,
+        )
+    end
+    for index in eachindex(cascade)
+        receiver = cascade[index].receiver
+        expected = StaticArrays.setindex(
+            expected,
+            expected[receiver] + transfers[index] * dt,
+            receiver,
+        )
+    end
+    @test actual == expected
 end
 
 @testset "CLM5BGC immobilization throttle" begin
@@ -729,6 +817,32 @@ end
             bedrock_layer = 0,
         )
     end
+end
+
+@testset "CLM5BGC legacy transport uses native gC arithmetic" begin
+    FT = Float64
+    parameters = CLM5BGC.CLM5BGCSoilModelParameters{FT}()
+    geometry = CLM5BGC.layer_geometry(fill(FT(0.1), 3))
+    diffusivity = fill(parameters.bioturbation_diffusivity, 4)
+    above, below =
+        CLM5BGC.interface_coefficients(parameters, geometry, diffusivity)
+    initial_concentration =
+        [12.916231777184528, 198.11090778249613, 32.71064563850561]
+    concentration = copy(initial_concentration)
+    source =
+        [-3.576962995998714e-6, -3.12012423685033e-7, -9.679169297047375e-7]
+    CLM5BGC.transport_solve!(
+        concentration,
+        source,
+        parameters,
+        geometry,
+        above,
+        below,
+        FT(1800),
+        CLM5BGC.transport_workspace(FT, 3),
+    )
+    @test concentration ==
+          [12.916333904772591, 198.11070735955803, 32.71073907696327]
 end
 
 @testset "CLM5BGC transport conserves mass" begin

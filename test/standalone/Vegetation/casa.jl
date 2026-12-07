@@ -768,6 +768,11 @@ function step_plant(model, initial, start_time, step_count, timestep)
     )
     for _ in 1:step_count
         CTS.step!(integrator)
+        @test all(
+            getproperty(integrator.u.casa_plant, name)[] >=
+            zero(eltype(initial)) for
+            name in ClimaLand.prognostic_vars(model)
+        )
     end
     return integrator.u
 end

@@ -54,16 +54,33 @@ function write_meteorology(path)
     return path
 end
 
+function write_packed_meteorology(
+    path;
+    cell_ids = collect(getindex.(SITE_IDENTITIES, 2)),
+)
+    NCDatasets.NCDataset(path, "c") do dataset
+        NCDatasets.defDim(dataset, "cell", length(cell_ids))
+        NCDatasets.defVar(dataset, "cellid", Int32, ("cell",))[:] = cell_ids
+        NCDatasets.defVar(dataset, "cellMissing", Int32, ("cell",))[:] .= 0
+        NCDatasets.defVar(dataset, "landfrac", Float64, ("cell",))[:] .= 1
+    end
+    return path
+end
+
 function write_production_config(
     path,
     directory;
     grid = joinpath(directory, "grid.csv"),
     checkpoint_sha = nothing,
     checkpoints = nothing,
+    meteorology = nothing,
 )
     provider = joinpath(directory, "provider.jl")
     write(provider, "(; build_site = identity)\n")
-    meteorology = write_meteorology(joinpath(directory, "met_1901_1901.nc"))
+    isnothing(meteorology) && (
+        meteorology =
+            write_meteorology(joinpath(directory, "met_1901_1901.nc"))
+    )
     sites = Dict{String, Any}[]
     for (site_id, cell_id, pft, grid_i, grid_j) in SITE_IDENTITIES
         checkpoint = if isnothing(checkpoints)
@@ -246,6 +263,79 @@ end
     end
 end
 
+@testset "production CASA assets accept exact packed-cell forcing" begin
+    mktempdir() do directory
+        grid = write_coverage_grid(joinpath(directory, "grid.csv"))
+        packed = write_packed_meteorology(joinpath(directory, "packed.nc"))
+        config_path = write_production_config(
+            joinpath(directory, "packed.toml"),
+            directory;
+            grid,
+            meteorology = packed,
+        )
+        @test validate_production_assets(
+            load_production_config(config_path),
+        ) === nothing
+
+        cell_ids = collect(getindex.(SITE_IDENTITIES, 2))
+        duplicate = write_packed_meteorology(
+            joinpath(directory, "duplicate.nc");
+            cell_ids = [first(cell_ids); cell_ids],
+        )
+        duplicate_path = write_production_config(
+            joinpath(directory, "duplicate.toml"),
+            directory;
+            grid,
+            meteorology = duplicate,
+        )
+        @test_throws ArgumentError validate_production_assets(
+            load_production_config(duplicate_path),
+        )
+
+        missing = write_packed_meteorology(
+            joinpath(directory, "missing-cell.nc");
+            cell_ids = [999; cell_ids[2:end]],
+        )
+        missing_path = write_production_config(
+            joinpath(directory, "missing-cell.toml"),
+            directory;
+            grid,
+            meteorology = missing,
+        )
+        @test_throws ArgumentError validate_production_assets(
+            load_production_config(missing_path),
+        )
+    end
+end
+
+@testset "production loads provider callbacks across world age" begin
+    mktempdir() do directory
+        provider_path = joinpath(directory, "dynamic_provider.jl")
+        write(
+            provider_path,
+            """
+            updates = Int[]
+            closed = Ref(false)
+            (; updates, closed, build_site = site -> (;
+                model = site,
+                adapter = nothing,
+                layer_geometry = "dynamic-provider-test",
+                update_daily_forcing! = day -> push!(updates, day),
+                close! = () -> (closed[] = true),
+            ))
+            """,
+        )
+        provider = Base.include(CASALitterTapeProduction, provider_path)
+        site = (; site_id = "dynamic")
+        setup = CASALitterTapeProduction.provider_site(provider, site)
+        callback = held_daily_forcing!(setup.update_daily_forcing!)
+        callback(0.0)
+        Base.invokelatest(setup.close!)
+        @test provider.updates == [1]
+        @test provider.closed[]
+        @test setup.model == site
+    end
+end
 @testset "production CASA forcing is held for each no-leap day" begin
     updates = Int[]
     callback = held_daily_forcing!(day -> push!(updates, day))

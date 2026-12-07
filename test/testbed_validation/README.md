@@ -285,10 +285,20 @@ make an unexplained mismatch pass.
 
 ## External data policy
 
-Large archives and full extractions remain outside this repository. The
-default local convention is an external directory selected by
-`BIOGEOCHEM_TESTBED_DATA_DIR`; commands also accept an explicit data root.
-Never place these files in a ClimaLand artifact or normal package installation.
+Large archives, full extractions, and generated runs remain outside this
+repository. On chemfarm2020, load the shared `/work` paths before running a
+validation command:
+
+```sh
+. test/testbed_validation/reference_env.sh
+mkdir -p "$BIOGEOCHEM_TESTBED_DATA_DIR" "$BIOGEOCHEM_TESTBED_RUN_DIR"
+```
+
+This sets the source checkout to `/work/yinonmb/biogeochem_testbed`, published
+data to `/work/yinonmb/climaland-reference/testbed-data`, and generated runs to
+`/work/yinonmb/climaland-reference/testbed-runs`. Every variable remains
+overridable for other machines. Never place these files in a ClimaLand artifact,
+inside a Git checkout, or in a normal package installation.
 
 Published Zenodo artifacts recorded in `experiments.toml` are:
 

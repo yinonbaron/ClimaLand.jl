@@ -217,7 +217,7 @@ function update_native_clm5bgc_drivers!(p, Y, model, t)
     @. cache.rate_modifier =
         cache.temperature_modifier * cache.water_modifier *
         cache.depth_modifier * cache.anoxia_modifier
-    @. cache.cascade_fluxes = _CASACLM5BGCSoil.cascade_fluxes(
+    @. cache.cascade_fluxes = _CASACLM5BGCSoil.cascade_flux_bundle(
         clm_parameters,
         cache.sand_fraction,
         state.c_litter_metabolic,

@@ -102,6 +102,99 @@ def patch_state_update(path):
         stream.write(text)
 
 
+def patch_mortality_donors(path):
+    with open(path, encoding="utf-8") as stream:
+        text = stream.read()
+    text = replace_once(
+        text,
+        "  use SoilBiogeochemCarbonStatetype  , only : soilbiogeochem_carbonstate_type\n",
+        "  use SoilBiogeochemCarbonStatetype  , only : soilbiogeochem_carbonstate_type\n"
+        "  use PatchType                      , only : patch\n"
+        "  use CASALitterForcingMod           , only : casa_litter_forced_column\n",
+        "mortality forcing imports",
+    )
+    for label in ("gap-phase mortality", "harvest mortality"):
+        text = replace_once(
+            text,
+            "         p = filter_soilp(fp)\n\n"
+            f"         ! patch-level carbon fluxes from {label}\n",
+            "         p = filter_soilp(fp)\n"
+            "         c = patch%column(p)\n"
+            "         if (casa_litter_forced_column(c)) cycle\n\n"
+            f"         ! patch-level carbon fluxes from {label}\n",
+            f"{label} donor suppression",
+        )
+    with open(path, "w", encoding="utf-8", newline="\n") as stream:
+        stream.write(text)
+
+
+def patch_fire_donors(path):
+    with open(path, encoding="utf-8") as stream:
+        text = stream.read()
+    text = replace_once(
+        text,
+        "  use SoilBiogeochemCarbonStateType , only : soilbiogeochem_carbonstate_type\n",
+        "  use SoilBiogeochemCarbonStateType , only : soilbiogeochem_carbonstate_type\n"
+        "  use PatchType                     , only : patch\n"
+        "  use CASALitterForcingMod          , only : casa_litter_forced_column\n",
+        "fire forcing imports",
+    )
+    text = replace_once(
+        text,
+        "         p = filter_soilp(fp)\n\n"
+        "         ! displayed pools\n",
+        "         p = filter_soilp(fp)\n"
+        "         c = patch%column(p)\n"
+        "         if (casa_litter_forced_column(c)) cycle\n\n"
+        "         ! displayed pools\n",
+        "fire donor suppression",
+    )
+    with open(path, "w", encoding="utf-8", newline="\n") as stream:
+        stream.write(text)
+
+
+def patch_balance(path):
+    with open(path, encoding="utf-8") as stream:
+        text = stream.read()
+    text = replace_once(
+        text,
+        "       soilbiogeochem_carbonflux_inst, cnveg_carbonflux_inst, cnveg_carbonstate_inst)\n"
+        "    !\n"
+        "    ! !DESCRIPTION:\n",
+        "       soilbiogeochem_carbonflux_inst, cnveg_carbonflux_inst, cnveg_carbonstate_inst)\n"
+        "    use CASALitterForcingMod, only : casa_litter_forced_column, &\n"
+        "                                      casa_litter_column_input\n"
+        "    !\n"
+        "    ! !DESCRIPTION:\n",
+        "balance forcing imports",
+    )
+    text = replace_once(
+        text,
+        "         ! calculate total column-level inputs\n"
+        "         col_cinputs = gpp(c)\n",
+        "         ! calculate total column-level inputs\n"
+        "         col_cinputs = gpp(c)\n"
+        "         if (casa_litter_forced_column(c)) then\n"
+        "            col_cinputs = col_cinputs + casa_litter_column_input(c)\n"
+        "         end if\n",
+        "CASA external carbon budget",
+    )
+    text = replace_once(
+        text,
+        "         col_coutputs = er(c) + col_fire_closs(c) + col_hrv_xsmrpool_to_atm(c) + &\n"
+        "              col_xsmrpool_to_atm(c)\n",
+        "         if (casa_litter_forced_column(c)) then\n"
+        "            col_coutputs = er(c)\n"
+        "         else\n"
+        "            col_coutputs = er(c) + col_fire_closs(c) + col_hrv_xsmrpool_to_atm(c) + &\n"
+        "                 col_xsmrpool_to_atm(c)\n"
+        "         end if\n",
+        "suppressed native disturbance outputs",
+    )
+    with open(path, "w", encoding="utf-8", newline="\n") as stream:
+        stream.write(text)
+
+
 def patch_driver(path):
     with open(path, encoding="utf-8") as stream:
         text = stream.read()
@@ -110,8 +203,10 @@ def patch_driver(path):
         text,
         "  use SoilHydrologyType               , only : soilhydrology_type\n",
         "  use SoilHydrologyType               , only : soilhydrology_type\n"
+        "  use clm_time_manager                  , only : get_step_size\n"
         "  use CASALitterForcingMod            , only : casa_litter_save_post_transport, &\n"
-        "                                                 casa_litter_restore_post_transport\n",
+        "                                                 casa_litter_restore_post_transport, &\n"
+        "                                                 casa_litter_restore_turnover_donors\n",
         "driver forcing imports",
     )
     text = replace_once(
@@ -119,7 +214,9 @@ def patch_driver(path):
         "         soilbiogeochem_carbonflux_inst, dribble_crophrv_xsmrpool_2atm, &\n"
         "         instrument_c12_in=.true.)\n",
         "         soilbiogeochem_carbonflux_inst, dribble_crophrv_xsmrpool_2atm, &\n"
-        "         instrument_c12_in=.true., force_casa_litter_in=.true.)\n",
+        "         instrument_c12_in=.true., force_casa_litter_in=.true.)\n"
+        "    call casa_litter_restore_turnover_donors(num_soilp, filter_soilp, &\n"
+        "         cnveg_carbonflux_inst, cnveg_carbonstate_inst, real(get_step_size(), r8))\n",
         "main carbon forcing flag",
     )
     text = replace_once(
@@ -168,12 +265,20 @@ def patch_instance(path):
 
 def patch_sources(directory):
     state_update = os.path.join(directory, "CNCStateUpdate1Mod.F90")
+    mortality_update = os.path.join(directory, "CNCStateUpdate2Mod.F90")
+    fire_update = os.path.join(directory, "CNCStateUpdate3Mod.F90")
+    balance = os.path.join(directory, "CNBalanceCheckMod.F90")
     driver = os.path.join(directory, "CNDriverMod.F90")
     instance = os.path.join(directory, "clm_instMod.F90")
-    for path in (state_update, driver, instance):
+    for path in (
+        state_update, mortality_update, fire_update, balance, driver, instance
+    ):
         if not os.path.isfile(path):
             raise FileNotFoundError(path)
     patch_state_update(state_update)
+    patch_mortality_donors(mortality_update)
+    patch_fire_donors(fire_update)
+    patch_balance(balance)
     patch_driver(driver)
     patch_instance(instance)
 

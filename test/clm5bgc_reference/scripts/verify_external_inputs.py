@@ -172,7 +172,7 @@ def main():
     p.add_argument("--dtime", type=float, default=1800.0)
     p.add_argument("--nlevdecomp", type=int, default=20)
     p.add_argument("--soil-params",
-                   default="/gpfs01/home/yinonmb/clm5_soil_reference/bundle/clm5_soil_parameters.nc")
+                   default="/work/yinonmb/clm5_soil_reference/bundle/clm5_soil_parameters.nc")
     args = p.parse_args()
 
     rep = Report()

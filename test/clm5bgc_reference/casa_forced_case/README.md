@@ -15,9 +15,12 @@ each 1800-second endpoint it:
 
 - replaces native vegetation-to-soil carbon with the corresponding tape record
   before CLM adds decomposition terms;
+- retains native nitrogen state evolution only to produce the recorded Fortran
+  FPI used by the carbon-only replay;
 - leaves the implicit vertical transport solve and all environmental drivers
   active;
-- suppresses dynamic-land-use soil writes on forced columns; and
+- requires `do_harvest = .false.` and suppresses dynamic-land-use soil writes on
+  forced columns, so no native disturbance carbon reaches soil or product pools; and
 - restores the post-transport carbon state after gap mortality, harvest, and
   fire, with the direct-path diagnostic reset to exact zero.
 
@@ -28,11 +31,17 @@ installed first and remains a separate, unchanged file.
 
 ```bash
 bash create_case.sh \
+  --days 2 \
   --manifest /path/to/casa_litter_tape_manifest.toml
 ```
 
 The launcher refuses a restart whose SHA-256 differs from the accepted local
 year-21 restart. Use `--no-submit` to stop after the build.
+
+`--days` accepts 1--365; issue #86 uses the two-day default. Ten-day and
+annual modes write one 48-record history file per day so completed global
+files can be reduced promptly under `/work` by
+`package_forced_reference.py`.
 
 The history tape uses CLM's every-timestep `A` mode. This does not average pool
 states across a window: the pinned experiment in the parent reference README,

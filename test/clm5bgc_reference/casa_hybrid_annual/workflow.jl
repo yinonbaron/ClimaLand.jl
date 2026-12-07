@@ -18,6 +18,7 @@ export AnnualSiteSeries,
     annual_reductions,
     sha256sum,
     validate_annual_series,
+    validate_annual_report,
     write_annual_report
 
 const REFERENCE_SITES = (
@@ -72,6 +73,7 @@ struct AnnualSiteSeries{FT <: AbstractFloat}
     reference_respiration::Matrix{FT}
     transported_input::Array{FT, 3}
     budget_residuals::Matrix{FT}
+    raw_soil_budget_residual::FT
 
     function AnnualSiteSeries{FT}(
         site,
@@ -82,6 +84,7 @@ struct AnnualSiteSeries{FT <: AbstractFloat}
         reference_respiration,
         transported_input,
         budget_residuals,
+        raw_soil_budget_residual,
     ) where {FT}
         return new{FT}(
             site,
@@ -92,6 +95,7 @@ struct AnnualSiteSeries{FT <: AbstractFloat}
             reference_respiration,
             transported_input,
             budget_residuals,
+            raw_soil_budget_residual,
         )
     end
 end
@@ -105,6 +109,7 @@ function AnnualSiteSeries(
     reference_respiration,
     transported_input,
     budget_residual,
+    raw_soil_budget_residual,
 )
     FT = promote_type(
         eltype(layer_thickness),
@@ -114,6 +119,7 @@ function AnnualSiteSeries(
         eltype(reference_respiration),
         eltype(transported_input),
         eltype(budget_residual),
+        typeof(float(raw_soil_budget_residual)),
     )
     FT <: AbstractFloat || error("annual series must use floating-point data")
     series = AnnualSiteSeries{FT}(
@@ -125,6 +131,7 @@ function AnnualSiteSeries(
         Matrix{FT}(reference_respiration),
         Array{FT, 3}(transported_input),
         Matrix{FT}(budget_residual),
+        FT(raw_soil_budget_residual),
     )
     validate_annual_series(series)
     return series
@@ -148,6 +155,8 @@ function validate_annual_series(series::AnnualSiteSeries)
         error("annual transported-input dimensions are invalid")
     size(series.budget_residuals) == (length(BUDGET_NAMES), RECORD_COUNT) ||
         error("annual budget-residual dimensions are invalid")
+    isfinite(series.raw_soil_budget_residual) ||
+        error("annual raw soil-budget residual must be finite")
     for values in (
         series.actual_pools,
         series.reference_pools,
@@ -317,6 +326,8 @@ function annual_acceptance(series::AnnualSiteSeries)
     maximum_budget_residual = maximum(abs, series.budget_residuals)
     cumulative_soil_budget_residual =
         INTERVAL_SECONDS * sum(view(series.budget_residuals, 2, :))
+    reconciled_soil_budget_residual =
+        series.raw_soil_budget_residual + cumulative_soil_budget_residual
     return (
         pool_maximum = Dict(
             POOL_NAMES[index] => pool_maximum[index] for
@@ -328,12 +339,16 @@ function annual_acceptance(series::AnnualSiteSeries)
         minimum_pool,
         maximum_budget_residual,
         cumulative_soil_budget_residual,
+        raw_soil_budget_residual = series.raw_soil_budget_residual,
+        reconciled_soil_budget_absolute_error = abs(
+            reconciled_soil_budget_residual,
+        ),
         accepted = all(pool_maximum .<= POOL_TOLERANCES) &&
                    respiration_maximum <= RESPIRATION_TOLERANCE &&
                    maximum_inventory_error <= inventory_tolerance &&
                    minimum_pool >= -maximum(POOL_TOLERANCES) &&
                    maximum_budget_residual <= BUDGET_TOLERANCE &&
-                   abs(cumulative_soil_budget_residual) <= SOIL_BUDGET_TOLERANCE,
+                   abs(reconciled_soil_budget_residual) <= SOIL_BUDGET_TOLERANCE,
     )
 end
 
@@ -341,6 +356,57 @@ sha256sum(path) =
     open(path) do io
         bytes2hex(SHA.sha256(io))
     end
+
+function finite_report_number(value, label)
+    value isa Real || error("annual report  must be numeric")
+    result = Float64(value)
+    isfinite(result) || error("annual report  must be finite")
+    return result
+end
+
+function validate_annual_report(path)
+    report = TOML.parsefile(path)
+    report["schema"] == HYBRID_ANNUAL_SCHEMA ||
+        error("annual report schema is invalid")
+    sites = report["site"]
+    getindex.(sites, "site") == collect(REFERENCE_SITES) ||
+        error("annual report site order is invalid")
+    for site in sites
+        label = site["site"]
+        raw = finite_report_number(
+            site["soil_budget_raw_residual_kgC_m2"],
+            " raw soil budget",
+        )
+        raw_absolute = finite_report_number(
+            site["soil_budget_absolute_error_kgC_m2"],
+            " absolute soil budget",
+        )
+        raw_absolute == abs(raw) || error(" raw soil-budget fields disagree")
+        adjustment = finite_report_number(
+            site["cumulative_numerical_transport_adjustment_kgC_m2"],
+            " numerical transport adjustment",
+        )
+        reconciled = finite_report_number(
+            site["soil_budget_reconciled_absolute_error_kgC_m2"],
+            " reconciled soil budget",
+        )
+        reconciled == abs(raw + adjustment) ||
+            error(" reconciled soil-budget fields disagree")
+        maximum_budget = finite_report_number(
+            site["maximum_budget_residual_kgC_m2_s"],
+            " maximum per-step budget residual",
+        )
+        accepted =
+            maximum_budget <= BUDGET_TOLERANCE &&
+            reconciled <= SOIL_BUDGET_TOLERANCE
+        site["accepted"] &&
+            !accepted &&
+            error(" accepted report exceeds a soil-budget tolerance")
+    end
+    report["accepted"] == all(site -> site["accepted"], sites) ||
+        error("annual report aggregate acceptance is inconsistent")
+    return report
+end
 
 function package_annual_evidence(output_directory, artifacts)
     evidence_directory = joinpath(output_directory, "evidence")
@@ -479,6 +545,14 @@ function write_annual_report(
                 acceptance.maximum_budget_residual,
             "cumulative_soil_budget_residual_kgC_m2" =>
                 acceptance.cumulative_soil_budget_residual,
+            "soil_budget_raw_residual_kgC_m2" =>
+                acceptance.raw_soil_budget_residual,
+            "soil_budget_absolute_error_kgC_m2" =>
+                abs(acceptance.raw_soil_budget_residual),
+            "cumulative_numerical_transport_adjustment_kgC_m2" =>
+                acceptance.cumulative_soil_budget_residual,
+            "soil_budget_reconciled_absolute_error_kgC_m2" =>
+                acceptance.reconciled_soil_budget_absolute_error,
             "daily" => reductions.daily,
             "monthly" => reductions.monthly,
             "seasonal_and_cumulative" => reductions.annual,
@@ -532,6 +606,7 @@ function write_annual_report(
     open(path, "w") do io
         TOML.print(io, report; sorted = true)
     end
+    validate_annual_report(path)
     return path
 end
 

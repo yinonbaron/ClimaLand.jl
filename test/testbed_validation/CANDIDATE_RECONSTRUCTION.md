@@ -1,5 +1,11 @@
 # Testbed control and parameter reconstruction
 
+Before running commands, load the shared external paths:
+
+```sh
+. test/testbed_validation/reference_env.sh
+```
+
 This workflow reconstructs missing soil-testbed inputs as auditable derived
 candidates. It does not label any generated file as an upstream original.
 The source checkout must be at
@@ -67,7 +73,7 @@ From the ClimaLand checkout:
 ```sh
 julia --startup-file=no \
   test/testbed_validation/candidate_reconstruction.jl generate \
-  ../biogeochem_testbed /tmp/testbed-candidates
+  $BIOGEOCHEM_TESTBED_SOURCE $BIOGEOCHEM_TESTBED_RUN_DIR/testbed-candidates
 ```
 
 This creates candidate parameters and controls under the output directory and
@@ -93,9 +99,9 @@ For a focused check without external data, the script also supports `self-test`.
 ```sh
 julia --startup-file=no --project=.buildkite \
   test/testbed_validation/candidate_reconstruction.jl validate \
-  ../biogeochem_testbed \
+  $BIOGEOCHEM_TESTBED_SOURCE \
   test/testbed_validation/fixtures/casa_c_cell_11060 \
-  /tmp/testbed-candidates /tmp/testbed-candidate-runs
+  $BIOGEOCHEM_TESTBED_RUN_DIR/testbed-candidates $BIOGEOCHEM_TESTBED_RUN_DIR/testbed-candidate-runs
 ```
 
 Validation compiles or reuses the pinned executable through the resumable

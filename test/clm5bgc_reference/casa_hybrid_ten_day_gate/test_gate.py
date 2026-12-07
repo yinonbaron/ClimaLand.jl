@@ -216,7 +216,12 @@ class TenDayGateTest(unittest.TestCase):
                 "exact": True,
                 "maximum_state_error": 0.0,
             },
-            "soil_budget_absolute_error_kgC_m2": 1e-13,
+            "soil_budget_absolute_error_kgC_m2": 2.0001e-9,
+            "soil_budget_raw_residual_kgC_m2": 2.0001e-9,
+            "cumulative_numerical_transport_adjustment_kgC_m2": -2e-9,
+            "soil_budget_reconciled_absolute_error_kgC_m2": abs(
+                2.0001e-9 - 2e-9
+            ),
         }
 
     def _write_result_bundle(self):
@@ -255,6 +260,15 @@ class TenDayGateTest(unittest.TestCase):
     def test_acceptance_report_is_deterministic_and_complete(self):
         path, report = write_report(self.root)
         self.assertTrue(report["accepted"])
+        summary = report["site_summary"][0]
+        self.assertGreater(
+            summary["soil_budget_absolute_error_kgC_m2"],
+            report["soil_budget_absolute_tolerance_kgC_m2"],
+        )
+        self.assertLess(
+            summary["soil_budget_reconciled_absolute_error_kgC_m2"],
+            report["soil_budget_absolute_tolerance_kgC_m2"],
+        )
         self.assertEqual(len(report["worst_pool_error"]), len(SITES) * len(POOLS))
         self.assertEqual(len(report["site_summary"]), len(SITES))
         self.assertEqual(validate_gate(self.root), report)
@@ -307,6 +321,20 @@ class TenDayGateTest(unittest.TestCase):
         completed = subprocess.run(command, check=False, capture_output=True, text=True)
         self.assertNotEqual(completed.returncode, 0)
         self.assertFalse(os.path.exists(sentinel))
+
+    def test_reconciled_budget_tampering_fails_closed(self):
+        result_path = os.path.join(self.root, "results", f"{SITES[0]}.json")
+        with open(result_path, encoding="utf-8") as stream:
+            result = json.load(stream)
+        result["soil_budget_reconciled_absolute_error_kgC_m2"] = 0.0
+        self._write_json(result_path, result)
+        manifest_path = os.path.join(self.root, RESULT_MANIFEST)
+        with open(manifest_path, encoding="utf-8") as stream:
+            manifest = json.load(stream)
+        manifest["site_results"][0]["sha256"] = sha256(result_path)
+        self._write_json(manifest_path, manifest)
+        with self.assertRaisesRegex(ValueError, "reconciled soil budget fields disagree"):
+            calculate_report(self.root)
 
     def test_source_provenance_tampering_fails_closed(self):
         source = os.path.join(self.root, "ten_day_fortran_source_manifest.json")

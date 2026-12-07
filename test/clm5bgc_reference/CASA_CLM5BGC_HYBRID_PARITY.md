@@ -21,6 +21,13 @@ transported CASA boundary, zero direct input, and finite environmental
 drivers. It then checks the recorded seven-pool trajectory, respiration,
 inventory, minimum, and consecutive-step column budget.
 
+The bounded scientific fixture remains external under
+`/work/$USER/climaland-casa-clm5bgc`; it is not committed to Git. This explicit
+storage policy supersedes issue #87's original checked-in-fixture criterion so
+large CASA tapes and reference products do not consume the repository's home
+filesystem. Ordinary CI retains the synthetic lifecycle coverage described
+above, while real acceptance remains checksummed and fail-closed under `/work`.
+
 The reduced bundle carries compact per-site pool states extracted from the
 accepted year-21 restart; it records the full restart digest without
 duplicating that 576 MiB source. The checked-in
@@ -37,9 +44,10 @@ the #85 tape and #86 bundle exist.
 A completed external run writes
 `casa_clm5bgc_two_day_hybrid_report.toml` (schema
 `climaland-casa-clm5bgc-hybrid-parity-v1`) under
-`CLIMALAND_CASA_CLM5BGC_HYBRID_OUTPUT`, or
-`casa_clm5bgc_two_day_results/` by default. It records the forced-output
-manifest digest, fixed site order and tolerance source, per-pool Fortran and
+`CLIMALAND_CASA_CLM5BGC_HYBRID_OUTPUT`, or under
+`/work/$USER/climaland-casa-clm5bgc/issue87_two_day_hybrid` by default. It
+records the forced-output manifest digest, fixed site order and tolerance
+source, per-pool Fortran and
 standalone-coupling errors, respiration and inventory errors, minimum pool,
 maximum budget residual, and exact checkpoint-restart status. The checkpoint
 itself is the standard ClimaLand HDF5 prognostic `FieldVector` at record 48;

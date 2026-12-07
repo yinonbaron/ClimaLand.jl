@@ -47,6 +47,21 @@ const HYBRID_REPORT_NAME = "casa_clm5bgc_two_day_hybrid_report.toml"
 const HYBRID_REPORT_SCHEMA = "climaland-casa-clm5bgc-hybrid-parity-v1"
 const HYBRID_CLAIM = "hybrid-model validation of the CASA litter boundary and downstream CLM5BGC component; not coupled-equilibrium validation"
 
+function hybrid_output_directory(environment = ENV)
+    configured = get(environment, HYBRID_OUTPUT_ENV, "")
+    !isempty(configured) && return configured
+    user = get(environment, "USER", "")
+    isempty(user) && error(
+        "$HYBRID_OUTPUT_ENV is unset and USER is unavailable for the /work fallback",
+    )
+    return joinpath(
+        "/work",
+        user,
+        "climaland-casa-clm5bgc",
+        "issue87_two_day_hybrid",
+    )
+end
+
 function copy_component_state!(destination, source, component_model)
     for variable in ClimaLand.prognostic_vars(component_model)
         getproperty(destination, variable) .= getproperty(source, variable)
@@ -391,9 +406,7 @@ function load_real_site(bundle, site)
             "SOM_DIFFUS_COEF",
             ("time", "levdcmp", "column"),
         )
-        diffusivity = permutedims(
-            reverse(diffusivity[:, 1:length(thickness), 1]; dims = 2),
-        )
+        diffusivity = permutedims(diffusivity[:, 1:(length(thickness) + 1), 1])
         return (;
             site,
             output_path,
@@ -450,8 +463,7 @@ function real_output_metrics(reference)
 end
 
 function pool_vector_field_matrix(field)
-    values = vec(Array(parent(field)))
-    return reduce(hcat, values)
+    return permutedims(reshape(Array(parent(field)), :, CLM5BGC.N_POOLS))
 end
 
 function assert_driver_matches(field, expected)
@@ -460,7 +472,13 @@ function assert_driver_matches(field, expected)
     return nothing
 end
 
-function run_real_integrated_site(setup, reference)
+function run_real_integrated_site(
+    setup,
+    reference;
+    record_count = HYBRID_RECORDS,
+)
+    1 <= record_count <= HYBRID_RECORDS ||
+        throw(ArgumentError("real replay record count is out of range"))
     model = setup.model
     model isa ClimaLand.CASAPlantCLM5BGCSoilModel || error(
         "hybrid_site_setup must return a public CASAPlantCLM5BGCSoilModel",
@@ -501,7 +519,7 @@ function run_real_integrated_site(setup, reference)
     minimum_pool = Inf
     maximum_budget_residual = 0.0
 
-    for record in 1:HYBRID_RECORDS
+    for record in 1:record_count
         start_time = (record - 1) * HYBRID_INTERVAL
         setup.update_forcing!(start_time)
         integrated_tendency!(dY, integrated_Y, integrated_p, start_time)
@@ -706,6 +724,16 @@ function write_hybrid_report(output_directory, bundle, results)
 end
 
 @testset "hybrid report schema" begin
+    @test hybrid_output_directory(Dict("USER" => "test-user")) ==
+          "/work/test-user/climaland-casa-clm5bgc/issue87_two_day_hybrid"
+    @test hybrid_output_directory(
+        Dict(
+            "USER" => "test-user",
+            HYBRID_OUTPUT_ENV => "/external/hybrid-report",
+        ),
+    ) == "/external/hybrid-report"
+    @test_throws ErrorException hybrid_output_directory(Dict{String, String}())
+
     zero_errors = Dict(variable => 0.0 for variable in HYBRID_POOL_VARIABLES)
     results = [
         (;
@@ -792,9 +820,114 @@ end
 @testset "checked-in real hybrid provider seam" begin
     @test isfile(DEFAULT_HYBRID_PROVIDER)
     @test load_hybrid_provider(DEFAULT_HYBRID_PROVIDER) isa Function
+    @test occursin(
+        "Base.invokelatest(plant_setup.update_daily_forcing!, day)",
+        read(DEFAULT_HYBRID_PROVIDER, String),
+    )
+    @test occursin(
+        "Base.invokelatest(tape_provider.build_site, assets.site)",
+        read(DEFAULT_HYBRID_PROVIDER, String),
+    )
+    @test occursin(
+        "Domains.obtain_surface_domain(domain)",
+        read(DEFAULT_HYBRID_PROVIDER, String),
+    )
     closed = Ref(false)
     close_hybrid_setup!((close! = () -> (closed[] = true),))
     @test closed[]
+
+    production_path = normpath(
+        joinpath(
+            @__DIR__,
+            "../clm5bgc_reference/casa_forced_case/production_site_provider.jl",
+        ),
+    )
+    @test occursin(
+        "Base.invokelatest(plant_setup.update_daily_forcing!, day)",
+        read(production_path, String),
+    )
+    @test occursin(
+        "Base.invokelatest(tape_provider.build_site, assets.site)",
+        read(production_path, String),
+    )
+    @test occursin(
+        "Domains.obtain_surface_domain(domain)",
+        read(production_path, String),
+    )
+    container = Module(gensym(:CASACLM5BGCProductionProviderTest))
+    Base.include(container, production_path)
+    @test isdefined(container, :ten_day_hybrid_site_setup)
+    @test isdefined(container, :annual_hybrid_site_setup)
+    production = getfield(container, :CASACLM5BGCProductionSiteProvider)
+    @test production.record_day(1, 480) == 1
+    @test production.record_day(48, 480) == 1
+    @test production.record_day(49, 480) == 2
+    @test production.BaseProvider.record_index(0.0, 96) == 1
+    @test production.BaseProvider.record_index(1800.0, 96) == 1
+    @test production.BaseProvider.record_index(2 * 1800.0, 96) == 2
+    @test production.BaseProvider.record_index(96 * 1800.0, 96) == 96
+    pool_storage = reshape(collect(1.0:140.0), 1, 140)
+    @test pool_vector_field_matrix(pool_storage) ==
+          permutedims(reshape(collect(1.0:140.0), 20, CLM5BGC.N_POOLS))
+    geometry = (node_depth = collect(range(0.01, 0.21; length = 21)),)
+    diffusivity = reshape(collect(1.0:(21 * 2)), 21, 2)
+    driver = production.node_driver(diffusivity, geometry)
+    @test driver(-geometry.node_depth[1], 0.0) == diffusivity[1, 1]
+    @test driver(-geometry.node_depth[21], 1800.0) == diffusivity[21, 1]
+    @test_throws ArgumentError production.node_driver(
+        diffusivity[1:20, :],
+        geometry,
+    )
+    @test_throws ArgumentError production.record_day(481, 480)
+
+    mktempdir() do directory
+        roles = production.BaseProvider.REQUIRED_ASSET_ROLES
+        forcing = map(roles) do role
+            path = joinpath(directory, role * ".dat")
+            write(path, role)
+            Dict(
+                "role" => role,
+                "path" => basename(path),
+                "sha256" => production.BaseProvider.sha256sum(path),
+            )
+        end
+        coverage = joinpath(directory, "coverage.csv")
+        checkpoint = joinpath(directory, "checkpoint.hdf5")
+        provider = joinpath(directory, "provider.jl")
+        write(coverage, "coverage")
+        write(checkpoint, "checkpoint")
+        write(provider, "provider")
+        reference = (;
+            site = :temperate_freezethaw,
+            casa_manifest_path = joinpath(directory, "manifest.toml"),
+            casa_site_record = Dict(
+                "id" => "temperate_freezethaw",
+                "cell_id" => 10630,
+                "pft" => 12,
+                "grid_i" => 111,
+                "grid_j" => 70,
+                "forcing_assets" => forcing,
+                "coverage_grid" => basename(coverage),
+                "coverage_grid_sha256" =>
+                    production.BaseProvider.sha256sum(coverage),
+                "provider" => basename(provider),
+                "provider_sha256" =>
+                    production.BaseProvider.sha256sum(provider),
+                "provenance" => Dict(
+                    "initial_checkpoint" => Dict(
+                        "source" => basename(checkpoint),
+                        "sha256" =>
+                            production.BaseProvider.sha256sum(checkpoint),
+                    ),
+                ),
+            ),
+        )
+        assets = production.BaseProvider.checked_site_assets(reference)
+        @test assets.site.coverage_grid.sha256 ==
+              production.BaseProvider.sha256sum(coverage)
+        @test assets.site.checkpoint.sha256 ==
+              production.BaseProvider.sha256sum(checkpoint)
+    end
 end
 
 @testset "bounded synthetic four-site hybrid coupling equivalence" begin
@@ -1001,11 +1134,7 @@ end
                     close_hybrid_setup!(setup)
                 end
             end
-            output_directory = get(
-                ENV,
-                HYBRID_OUTPUT_ENV,
-                joinpath(pwd(), "casa_clm5bgc_two_day_results"),
-            )
+            output_directory = hybrid_output_directory()
             report_path =
                 write_hybrid_report(output_directory, bundle, real_results)
             @test isfile(report_path)

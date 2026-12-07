@@ -1,5 +1,11 @@
 # MIMICS-CN archive reconstruction
 
+Before running commands, load the shared external paths:
+
+```sh
+. test/testbed_validation/reference_env.sh
+```
+
 `mimics_cn_reconstruction.jl` implements the complete 4,263-point MIMICS
 carbon-nitrogen CLM5/GSWP3 reconstruction chain for issue 25. Large drivers,
 archive members, build products, and model outputs remain outside this
@@ -25,7 +31,7 @@ Run the bounded, resumable search from the ClimaLand checkout:
 ```sh
 julia --startup-file=no --project=.buildkite \
   test/testbed_validation/mimics_cn_reconstruction.jl search \
-  ../biogeochem_testbed .. ../mimics_cn_reconstruction_issue25
+  $BIOGEOCHEM_TESTBED_SOURCE $BIOGEOCHEM_TESTBED_DATA_DIR $BIOGEOCHEM_TESTBED_RUN_DIR/mimics_cn_reconstruction_issue25
 ```
 
 The workflow hashes both CASA plant and MIMICS organic-pool restarts at every
@@ -57,7 +63,7 @@ without rerunning the model:
 ```sh
 julia --startup-file=no --project=.buildkite \
   test/testbed_validation/mimics_cn_reconstruction.jl report-case \
-  .. ../mimics_cn_reconstruction_issue25 archive_predecessor_ko6_fi30
+  $BIOGEOCHEM_TESTBED_DATA_DIR $BIOGEOCHEM_TESTBED_RUN_DIR/mimics_cn_reconstruction_issue25 archive_predecessor_ko6_fi30
 ```
 
 ## Issue 25 execution status
@@ -95,7 +101,7 @@ Run it from the ClimaLand checkout with:
 ```sh
 julia --startup-file=no --project=.buildkite \
   test/testbed_validation/mimics_cn_reconstruction.jl run-case \
-  ../biogeochem_testbed .. ../mimics_cn_reconstruction_issue25 \
+  $BIOGEOCHEM_TESTBED_SOURCE $BIOGEOCHEM_TESTBED_DATA_DIR $BIOGEOCHEM_TESTBED_RUN_DIR/mimics_cn_reconstruction_issue25 \
   bundled_ko4_fi30
 ```
 
@@ -118,7 +124,7 @@ the first spin, 54,595.66 seconds for the continuation spin, and 2,258.60
 seconds for 1901--2014 history.
 
 Generated evidence is under
-`../mimics_cn_reconstruction_issue25/bundled_ko4_fi30/`:
+`$BIOGEOCHEM_TESTBED_RUN_DIR/mimics_cn_reconstruction_issue25/bundled_ko4_fi30/`:
 
 - `build/build_metadata.toml` records the source, compiler, flags, and patch.
 - `configuration/control_diff_report.toml` records every staged control and

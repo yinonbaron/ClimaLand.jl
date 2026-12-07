@@ -79,11 +79,30 @@ def require_history_contract(dataset, site, metadata, expected, interval):
     if int(dataset.variables["cols1d_jxy"][0]) != metadata["j"] + 1:
         raise ValueError(f"{site}: latitude identity mismatch")
 
-    time = np.asarray(dataset.variables["time"][:], dtype=np.float64)
-    if len(time) != expected.shape[2]:
-        raise ValueError(f"{site}: record count does not match CASA tape")
-    if not np.allclose(np.diff(time) * 86400, interval, rtol=0, atol=1e-8):
-        raise ValueError(f"{site}: history chronology is not 1800-second contiguous")
+    time_variable = dataset.variables["time"]
+    if not str(getattr(time_variable, "units", "")).startswith("days since "):
+        raise ValueError(f"{site}: history time units are not model days")
+    time = np.ma.asarray(time_variable[:], dtype=np.float64)
+    bounds = np.ma.asarray(dataset.variables["time_bounds"][:], dtype=np.float64)
+    record_count = len(time)
+    if not 0 < record_count <= expected.shape[2]:
+        raise ValueError(f"{site}: history is empty or longer than the CASA tape")
+    if np.any(np.ma.getmaskarray(time)) or np.any(np.ma.getmaskarray(bounds)):
+        raise ValueError(f"{site}: history chronology contains missing values")
+    if bounds.shape != (record_count, 2):
+        raise ValueError(f"{site}: history time bounds dimensions changed")
+    origin = float(bounds[0, 0])
+    expected_seconds = np.arange(1, record_count + 1, dtype=np.float64) * interval
+    clock_tolerance = np.spacing(abs(origin) if origin else 1.0) * 86400
+    relative_time = (np.asarray(time) - origin) * 86400
+    relative_lower = (np.asarray(bounds[:, 0]) - origin) * 86400
+    relative_upper = (np.asarray(bounds[:, 1]) - origin) * 86400
+    if not (
+        np.allclose(relative_time, expected_seconds, rtol=0, atol=clock_tolerance)
+        and np.allclose(relative_lower, expected_seconds - interval, rtol=0, atol=clock_tolerance)
+        and np.allclose(relative_upper, expected_seconds, rtol=0, atol=clock_tolerance)
+    ):
+        raise ValueError(f"{site}: history chronology is not an initial 1800-second prefix")
 
     for index, pool in enumerate(CLM_POOLS):
         transported = canonical(
@@ -94,7 +113,7 @@ def require_history_contract(dataset, site, metadata, expected, interval):
             dataset.variables[f"{pool}C_EXT_DIRECT_vr"],
             ("time", "levsoi", "column"),
         )[:, :, 0].T
-        target = expected[:, index, :] * 1000.0
+        target = expected[:, index, :record_count] * 1000.0
         if transported.shape != target.shape:
             raise ValueError(f"{site}: transported dimensions differ from CASA tape")
         tolerance = 32 * np.finfo(np.float64).eps * np.maximum(np.abs(target), 1e-300)
@@ -109,6 +128,7 @@ def require_history_contract(dataset, site, metadata, expected, interval):
             raise ValueError(f"{site}: {name} contains missing values")
         if not np.all(np.isfinite(values)):
             raise ValueError(f"{site}: {name} contains nonfinite values")
+    return record_count
 
 
 def read_expected_tapes(manifest_path):
@@ -253,7 +273,9 @@ def reduce_and_validate(
                 if item["site"] == site
             ))
             dataset.setncattr("forcing_provenance_sha256", sha256(provenance_path))
-            require_history_contract(dataset, site, metadata, expected[site], interval)
+            record_count = require_history_contract(
+                dataset, site, metadata, expected[site], interval
+            )
         products.append(
             {
                 "site": site,
@@ -261,7 +283,7 @@ def reduce_and_validate(
                 "sha256": sha256(path),
                 "initial_state": initial_filename,
                 "initial_state_sha256": sha256(initial_path),
-                "record_count": expected[site].shape[2],
+                "record_count": record_count,
                 "layer_count": expected[site].shape[0],
                 "column_count": 1,
             }

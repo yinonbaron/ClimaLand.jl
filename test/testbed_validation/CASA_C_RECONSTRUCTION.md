@@ -1,5 +1,11 @@
 # CASA-C archive reconstruction
 
+Before running commands, load the shared external paths:
+
+```sh
+. test/testbed_validation/reference_env.sh
+```
+
 `casa_c_reconstruction.jl` runs the complete 4,263-point CASA carbon-only
 CLM5/GSWP3 chain and compares it with the published CASA-C archive. Large
 drivers, references, and run outputs remain outside this repository.
@@ -21,7 +27,7 @@ Run the archive-predecessor case from the ClimaLand checkout:
 ```sh
 julia --startup-file=no --project=.buildkite \
   test/testbed_validation/casa_c_reconstruction.jl run-case \
-  ../biogeochem_testbed .. ../casa_c_reconstruction_issue22 \
+  $BIOGEOCHEM_TESTBED_SOURCE $BIOGEOCHEM_TESTBED_DATA_DIR $BIOGEOCHEM_TESTBED_RUN_DIR/casa_c_reconstruction_issue22 \
   archive_predecessor
 ```
 
@@ -31,7 +37,7 @@ match and otherwise recording the best mismatch and blocker, use:
 ```sh
 julia --startup-file=no --project=.buildkite \
   test/testbed_validation/casa_c_reconstruction.jl search \
-  ../biogeochem_testbed .. ../casa_c_reconstruction_issue22
+  $BIOGEOCHEM_TESTBED_SOURCE $BIOGEOCHEM_TESTBED_DATA_DIR $BIOGEOCHEM_TESTBED_RUN_DIR/casa_c_reconstruction_issue22
 ```
 
 The runner records the compiler and source revision, every materialized
@@ -100,5 +106,5 @@ report:
 ```sh
 julia --startup-file=no --project=.buildkite \
   test/testbed_validation/casa_c_reconstruction.jl report-case \
-  .. ../casa_c_reconstruction_issue22 archive_predecessor
+  $BIOGEOCHEM_TESTBED_DATA_DIR $BIOGEOCHEM_TESTBED_RUN_DIR/casa_c_reconstruction_issue22 archive_predecessor
 ```

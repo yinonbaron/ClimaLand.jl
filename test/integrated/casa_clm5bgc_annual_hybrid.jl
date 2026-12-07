@@ -30,7 +30,9 @@ function synthetic_annual_series(site)
     transported_input = fill(1e-9, layers, length(POOL_NAMES), records)
     budget_residual = zeros(Float64, length(BUDGET_NAMES), records)
     for budget in eachindex(BUDGET_NAMES), record in 1:records
-        budget_residual[budget, record] = 1e-18 * sin(record + budget)
+        budget_residual[budget, record] =
+            budget == 2 ? -2e-9 / (1800 * records) :
+            1e-18 * sin(record + budget)
     end
     return AnnualSiteSeries(
         site,
@@ -41,6 +43,7 @@ function synthetic_annual_series(site)
         reference_respiration,
         transported_input,
         budget_residual,
+        2.0001e-9,
     )
 end
 
@@ -70,7 +73,9 @@ end
     @test acceptance.maximum_inventory_error <= acceptance.inventory_tolerance
     @test acceptance.minimum_pool > 0
     @test acceptance.maximum_budget_residual <= BUDGET_TOLERANCE
-    @test abs(acceptance.cumulative_soil_budget_residual) <=
+    @test abs(acceptance.cumulative_soil_budget_residual) >
+          SOIL_BUDGET_TOLERANCE
+    @test acceptance.reconciled_soil_budget_absolute_error <=
           SOIL_BUDGET_TOLERANCE
 end
 
@@ -209,9 +214,23 @@ end
         @test all(length(site["daily"]) == 365 for site in report["site"])
         @test all(length(site["monthly"]) == 12 for site in report["site"])
         @test all(
+            isapprox(
+                site["soil_budget_raw_residual_kgC_m2"] +
+                site["cumulative_numerical_transport_adjustment_kgC_m2"],
+                site["soil_budget_reconciled_absolute_error_kgC_m2"],
+            ) for site in report["site"]
+        )
+        @test all(
             Set(keys(site["seasonal_and_cumulative"]["budget"])) ==
             Set(BUDGET_NAMES) for site in report["site"]
         )
+        tampered = TOML.parsefile(report_path)
+        tampered["site"][1]["soil_budget_reconciled_absolute_error_kgC_m2"] +=
+            1e-6
+        open(report_path, "w") do io
+            TOML.print(io, tampered; sorted = true)
+        end
+        @test_throws ErrorException validate_annual_report(report_path)
     end
 end
 
@@ -226,5 +245,21 @@ end
         valid.reference_respiration[:, 1:(end - 1)],
         valid.transported_input[:, :, 1:(end - 1)],
         valid.budget_residuals[:, 1:(end - 1)],
+        valid.raw_soil_budget_residual,
+    )
+end
+
+@testset "annual hybrid rejects nonfinite raw soil budget" begin
+    valid = synthetic_annual_series(first(REFERENCE_SITES))
+    @test_throws ErrorException AnnualSiteSeries(
+        valid.site,
+        valid.layer_thickness,
+        valid.actual_pools,
+        valid.reference_pools,
+        valid.actual_respiration,
+        valid.reference_respiration,
+        valid.transported_input,
+        valid.budget_residuals,
+        NaN,
     )
 end

@@ -1,5 +1,11 @@
 # MIMICS-C archive reconstruction
 
+Before running commands, load the shared external paths:
+
+```sh
+. test/testbed_validation/reference_env.sh
+```
+
 `mimics_c_reconstruction.jl` runs the complete 4,263-point MIMICS
 carbon-only CLM5/GSWP3 chain and compares both its CASA plant and MIMICS soil
 histories with the published MIMICS-C archive. Large drivers, references, and
@@ -25,7 +31,7 @@ Run the archive-predecessor case from the ClimaLand checkout:
 ```sh
 julia --startup-file=no --project=.buildkite \
   test/testbed_validation/mimics_c_reconstruction.jl run-case \
-  ../biogeochem_testbed .. ../mimics_c_reconstruction_issue23 \
+  $BIOGEOCHEM_TESTBED_SOURCE $BIOGEOCHEM_TESTBED_DATA_DIR $BIOGEOCHEM_TESTBED_RUN_DIR/mimics_c_reconstruction_issue23 \
   archive_predecessor
 ```
 
@@ -35,7 +41,7 @@ match and otherwise recording the best mismatch and blocker, use:
 ```sh
 julia --startup-file=no --project=.buildkite \
   test/testbed_validation/mimics_c_reconstruction.jl search \
-  ../biogeochem_testbed .. ../mimics_c_reconstruction_issue23
+  $BIOGEOCHEM_TESTBED_SOURCE $BIOGEOCHEM_TESTBED_DATA_DIR $BIOGEOCHEM_TESTBED_RUN_DIR/mimics_c_reconstruction_issue23
 ```
 
 The runner records the compiler and source revision, every materialized
@@ -59,7 +65,7 @@ report:
 ```sh
 julia --startup-file=no --project=.buildkite \
   test/testbed_validation/mimics_c_reconstruction.jl report-case \
-  .. ../mimics_c_reconstruction_issue23 archive_predecessor
+  $BIOGEOCHEM_TESTBED_DATA_DIR $BIOGEOCHEM_TESTBED_RUN_DIR/mimics_c_reconstruction_issue23 archive_predecessor
 ```
 
 ## Result

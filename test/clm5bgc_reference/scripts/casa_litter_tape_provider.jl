@@ -1,6 +1,7 @@
 module CASALitterTapeProvider
 
 import ClimaLand
+import SHA
 import TOML
 
 include(
@@ -87,6 +88,19 @@ function role_asset(site, role)
     length(matches) == 1 ||
         error("validated provider role `$role` is not unique")
     return only(matches)
+end
+
+sha256sum(path) =
+    open(path) do io
+        bytes2hex(SHA.sha256(io))
+    end
+
+function verify_path_record(path, digest, label)
+    path = String(path)
+    isfile(path) || throw(ArgumentError("$label is missing: $path"))
+    lowercase(String(digest)) == sha256sum(path) ||
+        throw(ArgumentError("$label SHA-256 does not match its file"))
+    return nothing
 end
 
 function verify_file_record(record, asset, label)
@@ -181,6 +195,96 @@ function validate_manifest_linkage(site, paths)
         site.checkpoint,
         "site checkpoint",
     )
+
+    for (path_key, hash_key, label) in (
+        (
+            "source_four_point_checkpoint",
+            "source_four_point_checkpoint_sha256",
+            "source four-point checkpoint",
+        ),
+        (
+            "workflow_manifest",
+            "workflow_manifest_sha256",
+            "normal-spin workflow manifest",
+        ),
+    )
+        haskey(record, path_key) && haskey(record, hash_key) ||
+            throw(ArgumentError("checkpoint bundle is missing $label linkage"))
+        verify_path_record(record[path_key], record[hash_key], label)
+    end
+
+    validation_record = get(bundle, "independent_fortran_validation", nothing)
+    validation_record isa AbstractDict ||
+        throw(ArgumentError("checkpoint bundle lacks independent Fortran validation"))
+    get(validation_record, "accepted", false) === true ||
+        throw(ArgumentError("checkpoint bundle Fortran validation is not accepted"))
+    for key in ("path", "sha256")
+        haskey(validation_record, key) ||
+            throw(ArgumentError("Fortran validation record is missing `$key`"))
+    end
+    verify_path_record(
+        validation_record["path"],
+        validation_record["sha256"],
+        "independent Fortran validation report",
+    )
+    validation = TOML.parsefile(validation_record["path"])
+    get(validation, "schema", nothing) ==
+    "climaland-casa-fortran-handoff-validation" ||
+        throw(ArgumentError("unexpected Fortran handoff validation schema"))
+    get(validation, "schema_version", nothing) == 1 ||
+        throw(ArgumentError("unexpected Fortran handoff validation version"))
+    get(validation, "accepted", false) === true ||
+        throw(ArgumentError("independent Fortran validation is not accepted"))
+    get(validation, "source_commit", nothing) == bundle["source_commit"] ||
+        throw(ArgumentError("Fortran validation source commit differs"))
+    get(get(validation, "comparison", Dict()), "all_match", false) === true ||
+        throw(ArgumentError("fresh-Fortran handoff comparison did not match"))
+    Int.(get(validation, "cell_ids", Int[])) ==
+    [10630, 152, 11568, 3923] ||
+        throw(ArgumentError("Fortran validation cells are not canonical"))
+    for (
+        report_path_key,
+        report_hash_key,
+        bundle_path_key,
+        bundle_hash_key,
+        label,
+    ) in (
+        (
+            "checkpoint",
+            "checkpoint_sha256",
+            "source_four_point_checkpoint",
+            "source_four_point_checkpoint_sha256",
+            "validated source checkpoint",
+        ),
+        (
+            "workflow_manifest",
+            "workflow_manifest_sha256",
+            "workflow_manifest",
+            "workflow_manifest_sha256",
+            "validated normal-spin workflow",
+        ),
+    )
+        get(validation, report_path_key, nothing) == record[bundle_path_key] &&
+            get(validation, report_hash_key, nothing) ==
+            record[bundle_hash_key] ||
+            throw(ArgumentError("$label linkage differs from the bundle"))
+    end
+    for (path_key, hash_key, label) in (
+        (
+            "fortran_boundary",
+            "fortran_boundary_sha256",
+            "fresh Fortran boundary",
+        ),
+        (
+            "fortran_workflow_metadata",
+            "fortran_workflow_metadata_sha256",
+            "fresh Fortran workflow metadata",
+        ),
+    )
+        haskey(validation, path_key) && haskey(validation, hash_key) ||
+            throw(ArgumentError("Fortran validation is missing $label"))
+        verify_path_record(validation[path_key], validation[hash_key], label)
+    end
     return nothing
 end
 
