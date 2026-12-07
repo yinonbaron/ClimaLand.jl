@@ -131,8 +131,8 @@ The pinned CORPSE oracle requires one Julia thread; the entry point also sets
 the BLAS thread count to one before any simulation starts.
 The output directory contains one subdirectory per model, NetCDF diagnostics,
 machine-readable TOML comparison reports, a common-quantity figure, a
-model-specific-pool figure, a CN nitrogen figure, and a compact comparison
-table.
+model-specific-pool figure, a CN nitrogen figure, a Julia--Fortran annual-mean
+soil-carbon time-series figure, and a compact comparison table.
 
 If artifact resolution fails, check that the machine can reach the release
 URL, that the depot is writable, and that

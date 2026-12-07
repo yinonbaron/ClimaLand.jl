@@ -69,6 +69,24 @@ end
         result.evidence == "annual + boundary" for
         result in agreement if result.model != "CASA-C"
     )
+    series =
+        HistoricalTutorial.documentation_preview_soil_carbon_comparison(results)
+    summary = HistoricalTutorial.soil_carbon_comparison_summary(series)
+    @test getproperty.(series, :model) ==
+          collect(HistoricalTutorial.MODELS[2:5])
+    @test all(length(result.years) == 114 for result in series)
+    @test all(result.maximum_absolute_error < 5.0e-8 for result in summary)
+end
+
+@testset "flattened retained series selects one site" begin
+    values = vec([1.0 2.0 3.0; 4.0 5.0 6.0])
+    selected = HistoricalTutorial.select_flattened_site_series(
+        values,
+        [10, 20],
+        20,
+        1901:1903,
+    )
+    @test selected == [4.0, 5.0, 6.0]
 end
 
 @testset "historical tutorial accepts a late-bound adapter" begin
@@ -131,7 +149,7 @@ end
 
     mktempdir() do directory
         plotted = Ref(false)
-        agreement_plotted = Ref(false)
+        comparison_plotted = Ref(false)
         plotter(output, results, summaries) = begin
             plotted[] = true
             @test output == directory
@@ -141,11 +159,15 @@ end
             )
             (; common_path = "common.png")
         end
-        agreement_plotter(output, agreement) = begin
-            agreement_plotted[] = true
+        comparison_series_builder(results) =
+            HistoricalTutorial.documentation_preview_soil_carbon_comparison(
+                results,
+            )
+        comparison_plotter(output, series) = begin
+            comparison_plotted[] = true
             @test output == directory
-            @test length(agreement) == 5
-            @test all(result.passed for result in agreement)
+            @test length(series) == 4
+            @test all(length(result.julia) == 114 for result in series)
             "fortran.png"
         end
         table_writer(path, rows) = begin
@@ -157,13 +179,14 @@ end
             ["--output", directory, "--workers", "2"];
             runner = fake_runner,
             plotter,
-            agreement_plotter,
+            comparison_series_builder,
+            comparison_plotter,
             table_writer,
             execution_setup = () -> nothing,
         )
 
         @test plotted[]
-        @test agreement_plotted[]
+        @test comparison_plotted[]
         @test getproperty.(calls, :model) == collect(HistoricalTutorial.MODELS)
         @test all(call.cell_id == 10997 for call in calls)
         @test all(call.workers == 2 for call in calls)

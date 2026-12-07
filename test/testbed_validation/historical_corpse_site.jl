@@ -404,6 +404,7 @@ function execute_historical_site(
         years = HISTORICAL_YEARS,
         initial_state_source = (;
             artifact = reference_artifact_hash,
+            reference = bundle.reduced_history,
             boundary = "spin_continuation",
             bookkeeping = "rebased for historical stage",
         ),

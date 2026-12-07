@@ -131,6 +131,13 @@ common_diagnostics = sort!(collect(keys(first(summaries).common)))
 
 comparison_rows = Tutorial.fortran_comparison_rows(results)
 agreement = Tutorial.fortran_agreement_summary(comparison_rows)
+soil_carbon_series = if documentation_build
+    Tutorial.documentation_preview_soil_carbon_comparison(results)
+else
+    Tutorial.soil_carbon_comparison_series(results)
+end
+soil_carbon_summary =
+    Tutorial.soil_carbon_comparison_summary(soil_carbon_series)
 comparison_table = Tutorial.write_comparison_table(
     joinpath(output_directory, "julia_fortran_comparison.tsv"),
     comparison_rows,
@@ -141,6 +148,7 @@ comparison_status = (;
     all_passed,
     all_fortran_checks_passed,
     agreement,
+    soil_carbon_summary,
     table = comparison_table,
 )
 comparison_status
@@ -155,18 +163,35 @@ if !documentation_build
             "Fortran checks passed across $(result.checked_values) values",
         )
     end
+    for result in soil_carbon_summary
+        println(
+            "$(result.model): maximum annual-mean soil C difference = ",
+            result.maximum_absolute_error,
+            " kg C m^-2",
+        )
+    end
     all_fortran_checks_passed || error("retained Fortran comparison failed")
 end
 
 # Each comparison check represents one variable/reducer pair and can cover
 # many annual, sampled-daily, or boundary values. A translation is accepted
-# only when every checked value satisfies its model-specific tolerance. The
-# figure reports both the check count and the number of scalar values checked;
-# any failure changes the corresponding bar from green to red.
+# only when every checked value satisfies its model-specific tolerance.
+#
+# The figure below directly overlays annual-mean total soil carbon from Julia
+# and retained Fortran for every model with a complete 1901--2014 series. The
+# total uses the same model-specific litter, microbial, and protected or slow
+# pools on both sides. Dashed Julia curves and markers are drawn over solid
+# Fortran curves; the bottom panel exposes their differences. CASA-C is absent
+# because its fresh-Fortran artifact retains the final boundary but no
+# historical time series. Its boundary comparison remains in the detailed
+# table above.
 
-fortran_figure = Tutorial.plot_fortran_agreement(output_directory, agreement);
+fortran_figure = Tutorial.plot_fortran_soil_carbon_timeseries(
+    output_directory,
+    soil_carbon_series,
+);
 
-# ![](fortran_agreement.png)
+# ![](fortran_soil_carbon_timeseries.png)
 
 # # Plotting results
 

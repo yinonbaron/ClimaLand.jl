@@ -3,6 +3,9 @@ module TestbedHistoricalSiteTutorial
 using LinearAlgebra
 using Printf
 
+import NCDatasets
+import TOML
+
 const CELL_ID = 10997
 const MODELS = ("CASA-C", "CASA-CN", "MIMICS-C", "MIMICS-CN", "CORPSE")
 const YEARS = 1901:2014
@@ -156,6 +159,9 @@ function soil_nitrogen_names(dataset, model)
     return filter(name -> startswith(name, prefix), String.(keys(dataset)))
 end
 
+diagnostic_values(series) =
+    Float64.(series isa AbstractDict ? series["values"] : series.values)
+
 function diagnostic_summary(result)
     if result.diagnostics isa AbstractDict &&
        haskey(result.diagnostics, "plant_carbon")
@@ -167,23 +173,20 @@ function diagnostic_summary(result)
             "heterotrophic_respiration",
         )
         nitrogen_names = ("plant_nitrogen", "soil_nitrogen", "mineral_nitrogen")
-        values(series) =
-            Float64.(series isa AbstractDict ? series["values"] : series.values)
         common = Dict(
-            name => values(result.diagnostics[name]) for
+            name => diagnostic_values(result.diagnostics[name]) for
             name in common_names if haskey(result.diagnostics, name)
         )
         model_specific = Dict(
-            name => values(series) for (name, series) in
+            name => diagnostic_values(series) for (name, series) in
             get(result.diagnostics, "model_specific", Dict{String, Any}())
         )
         nitrogen = Dict(
-            name => values(result.diagnostics[name]) for
+            name => diagnostic_values(result.diagnostics[name]) for
             name in nitrogen_names if haskey(result.diagnostics, name)
         )
         return (; common, model_specific, nitrogen)
     end
-    @eval import NCDatasets
     return NCDatasets.NCDataset(result.output) do dataset
         plant_carbon = sum_daily(
             dataset,
@@ -355,6 +358,131 @@ function fortran_agreement_summary(rows; models = MODELS)
     end
 end
 
+function select_flattened_site_series(values, cell_ids, cell_id, years)
+    length(values) == length(cell_ids) * length(years) ||
+        error("retained annual series has incompatible dimensions")
+    position = findfirst(==(cell_id), cell_ids)
+    isnothing(position) && error("retained annual series omits cell $cell_id")
+    matrix = reshape(Float64.(values), length(cell_ids), length(years))
+    return vec(matrix[position, :])
+end
+
+const CASA_SOIL_CARBON_REFERENCE = (
+    "casa_soil.c_litter_metabolic",
+    "casa_soil.c_litter_structural",
+    "casa_soil.c_litter_cwd",
+    "casa_soil.c_soil_microbial",
+    "casa_soil.c_soil_slow",
+    "casa_soil.c_soil_passive",
+)
+const MIMICS_SOIL_CARBON_REFERENCE = (
+    "mimics_soil.c_litter_metabolic",
+    "mimics_soil.c_litter_structural",
+    "mimics_soil.c_litter_cwd",
+    "mimics_soil.c_microbe_r",
+    "mimics_soil.c_microbe_k",
+    "mimics_soil.c_soil_available",
+    "mimics_soil.c_soil_chemical",
+    "mimics_soil.c_soil_physical",
+)
+const CORPSE_SOIL_CARBON_REFERENCE = (
+    "clitcwd",
+    "LitterLayer_C1",
+    "LitterLayer_C2",
+    "LitterLayer_C3",
+    "LitterLayer_LiveMicrobeC",
+    "Soil_C1",
+    "Soil_C2",
+    "Soil_C3",
+    "SoilProtected_C1",
+    "SoilProtected_C2",
+    "SoilProtected_C3",
+    "Soil_LiveMicrobeC",
+)
+
+function toml_fortran_soil_carbon(result)
+    reference = result.initial_state_source.reference
+    data = TOML.parsefile(reference)
+    annual = if result.model == "CASA-CN"
+        data["configuration"]["carbon_nitrogen"]["fresh_fortran"]["annual"]
+    else
+        data["oracle"]["annual"]
+    end
+    years = Int.(annual["years"])
+    years == collect(result.years) ||
+        error("retained Fortran years differ for $(result.model)")
+    pool_names =
+        result.model == "CASA-CN" ? CASA_SOIL_CARBON_REFERENCE :
+        MIMICS_SOIL_CARBON_REFERENCE
+    annual_mean = annual["annual_mean"]
+    all(name -> haskey(annual_mean, name), pool_names) ||
+        error("retained Fortran soil-carbon pools differ for $(result.model)")
+    total = zeros(length(years))
+    for name in pool_names
+        total .+= select_flattened_site_series(
+            annual_mean[name],
+            Int.(data["cell_ids"]),
+            result.cell_id,
+            years,
+        )
+    end
+    return total
+end
+
+function corpse_fortran_soil_carbon(result)
+    reference = result.initial_state_source.reference
+    return NCDatasets.NCDataset(reference) do dataset
+        years = Int.(dataset["year"][:])
+        years == collect(result.years) ||
+            error("retained Fortran years differ for CORPSE")
+        cell_ids = Int.(dataset["cell_id"][:])
+        position = findfirst(==(result.cell_id), cell_ids)
+        isnothing(position) &&
+            error("retained CORPSE series omits cell $(result.cell_id)")
+        total = zeros(length(years))
+        for name in CORPSE_SOIL_CARBON_REFERENCE
+            variable = dataset["annual_mean__$name"]
+            get(variable.attrib, "units", nothing) == "g C m-2" ||
+                error("retained CORPSE soil-carbon units differ for $name")
+            total .+= vec(Float64.(variable[position, :]))
+        end
+        return total ./ 1000
+    end
+end
+
+function soil_carbon_comparison_series(results)
+    return map(filter(result -> result.model != "CASA-C", results)) do result
+        julia = diagnostic_values(result.diagnostics["soil_carbon"])
+        fortran =
+            result.model == "CORPSE" ? corpse_fortran_soil_carbon(result) :
+            toml_fortran_soil_carbon(result)
+        length(julia) == length(result.years) ||
+            error("Julia soil-carbon series has incompatible dimensions")
+        length(fortran) == length(result.years) ||
+            error("Fortran soil-carbon series has incompatible dimensions")
+        return (;
+            model = result.model,
+            years = collect(result.years),
+            julia,
+            fortran,
+            units = "kg C m-2",
+            source = "representative-linux-v1 retained Fortran",
+        )
+    end
+end
+
+function soil_carbon_comparison_summary(series)
+    return map(series) do result
+        residual = result.julia .- result.fortran
+        return (;
+            model = result.model,
+            years = "$(first(result.years))-$(last(result.years))",
+            values = length(result.years),
+            maximum_absolute_error = maximum(abs, residual),
+        )
+    end
+end
+
 function write_comparison_table(path, rows)
     open(path, "w") do io
         println(
@@ -382,46 +510,87 @@ function write_comparison_table(path, rows)
     return path
 end
 
-function render_fortran_agreement(output_directory, summary)
-    positions = collect(eachindex(summary))
-    model_labels = collect(getproperty.(summary, :model))
-    percentages =
-        [100 * result.passed_checks / result.checks for result in summary]
-    figure = CairoMakie.Figure(size = (900, 480))
-    axis = CairoMakie.Axis(
-        figure[1, 1];
-        title = "Native Julia agreement with retained Fortran",
-        xlabel = "Coupled configuration",
-        ylabel = "Fortran comparison checks passed (%)",
-        xticks = (positions, model_labels),
-        limits = (nothing, (0, 108)),
-    )
-    colors = [result.passed ? :seagreen3 : :firebrick2 for result in summary]
-    CairoMakie.barplot!(axis, positions, percentages; color = colors)
-    for (index, result) in enumerate(summary)
-        label =
-            "$(result.passed_checks)/$(result.checks) checks\n" *
-            "$(result.checked_values) values"
-        CairoMakie.text!(
+function render_fortran_soil_carbon_timeseries(output_directory, series)
+    length(series) == 4 ||
+        error("expected four retained Fortran soil-carbon series")
+    colors = (:dodgerblue3, :darkorange2, :seagreen3, :mediumpurple3)
+    figure = CairoMakie.Figure(size = (1250, 1100))
+    for (index, result) in enumerate(series)
+        residual = result.julia .- result.fortran
+        maximum_error = maximum(abs, residual)
+        axis = CairoMakie.Axis(
+            figure[(index - 1) ÷ 2 + 1, (index - 1) % 2 + 1];
+            title = @sprintf(
+                "%s: max |Julia - Fortran| = %.2e",
+                result.model,
+                maximum_error,
+            ),
+            xlabel = "Year",
+            ylabel = "Annual mean soil C (kg C m^-2)",
+        )
+        CairoMakie.lines!(
             axis,
-            index,
-            103;
-            text = label,
-            align = (:center, :bottom),
-            fontsize = 12,
+            result.years,
+            result.fortran;
+            color = :black,
+            linewidth = 3,
+            label = "Fortran",
+        )
+        CairoMakie.lines!(
+            axis,
+            result.years,
+            result.julia;
+            color = colors[index],
+            linewidth = 2,
+            linestyle = :dash,
+            label = "Julia",
+        )
+        sample = 1:8:length(result.years)
+        CairoMakie.scatter!(
+            axis,
+            result.years[sample],
+            result.julia[sample];
+            color = colors[index],
+            markersize = 7,
+        )
+        CairoMakie.axislegend(axis; position = :lt)
+    end
+
+    residual_axis = CairoMakie.Axis(
+        figure[3, 1:2];
+        title = "Translation residual",
+        xlabel = "Year",
+        ylabel = "Julia - Fortran soil C (kg C m^-2)",
+    )
+    CairoMakie.hlines!(residual_axis, [0.0]; color = :gray60)
+    for (index, result) in enumerate(series)
+        CairoMakie.lines!(
+            residual_axis,
+            result.years,
+            result.julia .- result.fortran;
+            color = colors[index],
+            linewidth = 2,
+            label = result.model,
         )
     end
-    path = joinpath(output_directory, "fortran_agreement.png")
+    CairoMakie.axislegend(residual_axis; position = :lt)
+    CairoMakie.Label(
+        figure[4, 1:2],
+        "CASA-C is absent because its fresh-Fortran artifact retains " *
+        "the final boundary, but no historical time series.";
+        tellwidth = false,
+    )
+    path = joinpath(output_directory, "fortran_soil_carbon_timeseries.png")
     CairoMakie.save(path, figure)
     return path
 end
 
-function plot_fortran_agreement(output_directory, summary)
+function plot_fortran_soil_carbon_timeseries(output_directory, series)
     @eval import CairoMakie
     return Base.invokelatest(
-        render_fortran_agreement,
+        render_fortran_soil_carbon_timeseries,
         output_directory,
-        summary,
+        series,
     )
 end
 
@@ -553,7 +722,8 @@ function main(
     runner = nothing,
     summarizer = diagnostic_summary,
     plotter = plot_summaries,
-    agreement_plotter = plot_fortran_agreement,
+    comparison_series_builder = soil_carbon_comparison_series,
+    comparison_plotter = plot_fortran_soil_carbon_timeseries,
     table_writer = write_comparison_table,
     execution_setup = configure_execution,
 )
@@ -565,7 +735,9 @@ function main(
     figures = plotter(options.output_directory, results, summaries)
     rows = fortran_comparison_rows(results)
     agreement = fortran_agreement_summary(rows)
-    agreement_figure = agreement_plotter(options.output_directory, agreement)
+    comparison_series = comparison_series_builder(results)
+    comparison_figure =
+        comparison_plotter(options.output_directory, comparison_series)
     table = table_writer(
         joinpath(options.output_directory, "julia_fortran_comparison.tsv"),
         rows,
@@ -576,7 +748,8 @@ function main(
         summaries,
         figures,
         agreement,
-        agreement_figure,
+        comparison_series,
+        comparison_figure,
         rows,
         table,
     )
@@ -595,7 +768,7 @@ end
 #
 # ![Illustrative CN nitrogen rendering](nitrogen_diagnostics.png)
 #
-# ![Illustrative Fortran-agreement rendering](fortran_agreement.png)
+# ![Illustrative Julia--Fortran soil-carbon rendering](fortran_soil_carbon_timeseries.png)
 
 function documentation_preview_results()
     year_index = collect(0:(length(YEARS) - 1))
@@ -700,18 +873,36 @@ function documentation_preview_results()
     return results
 end
 
+function documentation_preview_soil_carbon_comparison(results)
+    selected = filter(result -> result.model != "CASA-C", results)
+    return map(enumerate(selected)) do (index, result)
+        julia = diagnostic_values(result.diagnostics["soil_carbon"])
+        deviation = index * 1.0e-8 .* sin.(collect(eachindex(julia)) ./ 9)
+        return (;
+            model = result.model,
+            years = collect(result.years),
+            julia,
+            fortran = julia .- deviation,
+            units = "kg C m-2",
+            source = "illustrative documentation preview",
+        )
+    end
+end
+
 function documentation_build_preview(output_directory = pwd())
     results = documentation_preview_results()
     summaries = diagnostic_summary.(results)
     figures = plot_summaries(output_directory, results, summaries)
     rows = fortran_comparison_rows(results)
     agreement = fortran_agreement_summary(rows)
-    agreement_figure = plot_fortran_agreement(output_directory, agreement)
+    comparison_series = documentation_preview_soil_carbon_comparison(results)
+    comparison_figure =
+        plot_fortran_soil_carbon_timeseries(output_directory, comparison_series)
     table = write_comparison_table(
         joinpath(output_directory, "julia_fortran_comparison.tsv"),
         rows,
     )
-    return (; figures, agreement, agreement_figure, table)
+    return (; figures, agreement, comparison_series, comparison_figure, table)
 end
 
 is_documentation_build(directory = @__DIR__) =
